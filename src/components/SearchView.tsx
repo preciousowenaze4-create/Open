@@ -314,13 +314,29 @@ export const SearchView: React.FC<SearchViewProps> = ({
             <Search className="w-4 h-4 text-blue-600 absolute left-3.5 top-3.5 pointer-events-none" />
             <input
               type="text"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              inputMode="url"
               value={appName}
               onChange={(e) => setAppName(e.target.value)}
               placeholder="Enter domain or app name (e.g. mybrand, shopflow)..."
-              className="w-full bg-transparent pl-10 pr-9 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
+              className="w-full bg-transparent pl-10 pr-12 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
             />
-            {loading && (
+            {loading ? (
               <Loader2 className="w-4 h-4 text-blue-600 animate-spin absolute right-3 top-3.5" />
+            ) : (
+              appName && (
+                <button
+                  type="button"
+                  onClick={() => setAppName('')}
+                  aria-label="Clear domain name"
+                  className="p-1 text-slate-400 hover:text-slate-700 absolute right-2.5 top-2.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )
             )}
           </div>
 
@@ -379,6 +395,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <div className="relative md:w-48 shrink-0">
             <input
               type="text"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               aria-label="Type custom extension"
               value={tldFilter}
               onChange={(e) => setTldFilter(e.target.value)}

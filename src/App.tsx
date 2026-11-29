@@ -347,7 +347,7 @@ function PortalAppContent() {
           if (now - lastDomainCheckAt >= 45000) {
             lastDomainCheckAt = now;
             const pendingList = domainsRef.current
-              .filter((d) => d.status === 'pending_dns' || !d.nameservers || d.nameservers.length === 0)
+              .filter((d) => d.status === 'pending_dns')
               .slice(0, 2);
 
             for (const dom of pendingList) {
@@ -360,7 +360,8 @@ function PortalAppContent() {
                   const updates: Record<string, any> = {
                     status: dom.cloudflareZoneId ? 'cloudflare_connected' : 'active',
                   };
-                  if (live.nameservers && live.nameservers.length > 0) {
+                  // Respect user's explicit default nameserver choice
+                  if (dom.nameserverMode !== 'default' && live.nameservers && live.nameservers.length > 0) {
                     updates.nameservers = live.nameservers;
                     updates.nameserver_mode = 'custom';
                   }

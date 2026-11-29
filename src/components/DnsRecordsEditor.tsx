@@ -32,6 +32,7 @@ import {
   Globe,
   Download,
   Zap,
+  X,
 } from 'lucide-react';
 
 interface DnsRecordsEditorProps {
@@ -1113,20 +1114,39 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <label className="text-xs font-semibold text-slate-800">
-              Paste copied DNS record text (from Vercel, Cloudflare, Namecheap, or any host)
+              Paste copied DNS record text (from any hosting or DNS provider)
             </label>
-            {parsedBatch.length > 0 && (
-              <span className="text-xs font-semibold text-blue-600">
-                Detected {parsedBatch.length} record{parsedBatch.length > 1 ? 's' : ''}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {parsedBatch.length > 0 && (
+                <span className="text-xs font-semibold text-blue-600">
+                  Detected {parsedBatch.length} record{parsedBatch.length > 1 ? 's' : ''}
+                </span>
+              )}
+              {rawPasteText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawPasteText('');
+                    setParsedBatch([]);
+                  }}
+                  className="px-2.5 py-1 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
           </div>
           <textarea
             rows={3}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={rawPasteText}
             onChange={(e) => handleParsePaste(e.target.value)}
             placeholder={
-              'Examples:\nA  @  216.198.79.1\nCNAME  www  cname.vercel-dns.com\nTXT  _vercel  vc-domain-verify=...'
+              'Paste DNS record lines here (Type Name Value)...'
             }
             className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl p-3 text-xs text-slate-900 font-mono focus:outline-none"
           />
@@ -1238,28 +1258,60 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">
               Name / Host
             </label>
-            <input
-              type="text"
-              required
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-              placeholder="@ or www"
-              className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none"
-            />
+            <div className="relative">
+              <input
+                type="text"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="@ or www"
+                className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl pl-3 pr-8 py-2.5 text-xs text-slate-900 focus:outline-none"
+              />
+              {host && (
+                <button
+                  type="button"
+                  onClick={() => setHost('')}
+                  aria-label="Clear host name"
+                  className="p-1 text-slate-400 hover:text-slate-700 absolute right-1.5 top-2 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className={showsPriority ? 'sm:col-span-3' : 'sm:col-span-5'}>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">
               Value / Target
             </label>
-            <input
-              type="text"
-              required
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              placeholder={getValuePlaceholder(recType)}
-              className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none"
-            />
+            <div className="relative">
+              <input
+                type="text"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder={getValuePlaceholder(recType)}
+                className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl pl-3 pr-8 py-2.5 text-xs text-slate-900 focus:outline-none"
+              />
+              {value && (
+                <button
+                  type="button"
+                  onClick={() => setValue('')}
+                  aria-label="Clear value"
+                  className="p-1 text-slate-400 hover:text-slate-700 absolute right-1.5 top-2 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
 
           {showsPriority && (

@@ -44,6 +44,8 @@ import {
   Plus,
   Trash2,
   Zap,
+  X,
+  ClipboardPaste,
 } from 'lucide-react';
 
 function guessProviderClient(nsList: string[]): string {
@@ -258,9 +260,9 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
       (activeDomain.nameservers && activeDomain.nameservers.length > 0 ? 'custom' : 'default');
     setMode(savedMode);
     const existing =
-      activeDomain.nameservers && activeDomain.nameservers.length > 0
+      savedMode === 'custom' && activeDomain.nameservers && activeDomain.nameservers.length > 0
         ? activeDomain.nameservers
-        : activeDomain.cloudflareNameservers || [];
+        : [];
     setNsList([
       existing[0] || '',
       existing[1] || '',
@@ -270,18 +272,72 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     ]);
     setVisibleNsCount(Math.max(2, Math.min(5, existing.length || 2)));
     setIsEditingCustomNs(savedMode === 'custom' && existing.length === 0);
-    setProviderName(activeDomain.cloudflareAccountLabel || guessProviderClient(existing));
+    setProviderName(savedMode === 'custom' ? activeDomain.cloudflareAccountLabel || '' : '');
     setVerification(null);
     setError('');
   }, [activeDomain?.id]);
 
   const handleUpdateNs = (idx: number, val: string) => {
-    const updated = nsList.map((item, i) => (i === idx ? val : item));
-    setNsList(updated);
-    const detected = guessProviderClient(updated);
-    if (detected && (!providerName.trim() || providerName.includes('DNS') || providerName.includes('Route 53'))) {
-      setProviderName(detected);
+    setNsList((prev) => prev.map((item, i) => (i === idx ? val : item)));
+  };
+
+  const handlePasteNs = (idx: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    const tokens = pasted
+      .split(/[\r\n,\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.includes('.'));
+    if (tokens.length > 1) {
+      e.preventDefault();
+      setNsList((prev) => {
+        const next = [...prev];
+        tokens.slice(0, 5 - idx).forEach((tok, offset) => {
+          next[idx + offset] = tok;
+        });
+        return next;
+      });
+      setVisibleNsCount((c) => Math.max(c, Math.min(5, idx + tokens.length)));
     }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    setError('');
+    try {
+      if (!navigator.clipboard?.readText) {
+        setError('Tap inside Nameserver 1 and paste directly from your keyboard.');
+        return;
+      }
+      const clipText = (await navigator.clipboard.readText()) || '';
+      const tokens = clipText
+        .split(/[\r\n,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      if (tokens.length === 0) {
+        setError('Your clipboard is empty. Copy a nameserver first, then tap Paste.');
+        return;
+      }
+      setNsList([
+        tokens[0] || '',
+        tokens[1] || '',
+        tokens[2] || '',
+        tokens[3] || '',
+        tokens[4] || '',
+      ]);
+      setVisibleNsCount(Math.max(2, Math.min(5, tokens.length)));
+      setIsEditingCustomNs(true);
+    } catch {
+      setError('Tap inside Nameserver 1 and use Paste from your keyboard.');
+    }
+  };
+
+  const handleClearAllNameservers = () => {
+    setNsList(['', '', '', '', '']);
+    setProviderName('');
+    setVisibleNsCount(2);
+    setError('');
+    setVerification(null);
+    setIsEditingCustomNs(true);
   };
 
   const handleAutoDetectNameservers = async () => {
@@ -473,7 +529,6 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     }
   };
 
-  const detectedPreview = guessProviderClient(nsList);
   const savedCustomNs = nsList.map((s) => s.trim()).filter(Boolean);
 
   return (
@@ -707,18 +762,60 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
 
                 {mode === 'custom' && isEditingCustomNs && (
                   <div className="space-y-3.5 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                      <span className="text-xs font-medium text-slate-600">
+                        Paste or enter your provider&apos;s nameservers
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handlePasteFromClipboard}
+                          className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5" />
+                          <span>Paste</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearAllNameservers}
+                          className="px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Clear All</span>
+                        </button>
+                      </div>
+                    </div>
+
                     {Array.from({ length: visibleNsCount }).map((_, idx) => (
                       <div key={idx}>
                         <label className="block text-sm font-medium text-slate-700 mb-1.5">
                           Nameserver {idx + 1}
                         </label>
-                        <input
-                          type="text"
-                          value={nsList[idx] || ''}
-                          onChange={(e) => handleUpdateNs(idx, e.target.value)}
-                          placeholder="Paste nameserver hostname assigned by your provider"
-                          className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl px-4 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
-                        />
+                        <div className="relative">
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            autoCorrect="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            inputMode="url"
+                            value={nsList[idx] || ''}
+                            onChange={(e) => handleUpdateNs(idx, e.target.value)}
+                            onPaste={(e) => handlePasteNs(idx, e)}
+                            placeholder="Paste nameserver hostname assigned by your provider"
+                            className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl pl-4 pr-10 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
+                          />
+                          {nsList[idx] && (
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateNs(idx, '')}
+                              aria-label={`Clear Nameserver ${idx + 1}`}
+                              className="p-1.5 text-slate-400 hover:text-slate-700 absolute right-2.5 top-2.5 cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
 
@@ -734,22 +831,21 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
                     )}
 
                     <div className="pt-1">
-                      <div className="flex items-center justify-between mb-1.5 gap-2">
+                      <div className="mb-1.5">
                         <label className="block text-xs font-medium text-slate-600">
                           Provider / Account Label (Optional)
                         </label>
-                        {detectedPreview && (
-                          <span className="text-xs font-medium text-blue-600">
-                            Auto-detected: {detectedPreview}
-                          </span>
-                        )}
                       </div>
                       <input
                         type="text"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
                         maxLength={120}
                         value={providerName}
                         onChange={(e) => setProviderName(e.target.value)}
-                        placeholder="Auto-detected from nameserver or enter provider label..."
+                        placeholder="Optional label (auto-filled on save if blank)"
                         className="w-full bg-slate-50 focus:bg-white border border-slate-300 focus:border-blue-600 rounded-xl px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                       />
                     </div>
@@ -1719,6 +1815,10 @@ export const PrivateNameserversView: React.FC<{
                 <div className="flex items-center bg-white border border-slate-300 rounded-xl overflow-hidden">
                   <input
                     type="text"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     required
                     value={prefix}
                     onChange={(e) => setPrefix(e.target.value)}

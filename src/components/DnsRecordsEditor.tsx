@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { getSupabaseClient, mapDnsRecordRow } from '../supabase';
 import {
+  autoFetchDnsRecordsRealTime,
   deleteDesecDnsRecordRealTime,
   deleteDynv6DnsRecordRealTime,
   fetchJson,
@@ -166,9 +167,11 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
   const [notice, setNotice] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
+  const [fetchingLive, setFetchingLive] = useState(false);
   const [liveChecks, setLiveChecks] = useState<Record<string, DnsRecordVerificationResult>>({});
   const [serverDesecReady, setServerDesecReady] = useState(false);
   const [serverDynv6Ready, setServerDynv6Ready] = useState(false);
+  const autoFetchedDomainIdsRef = useRef<Set<string>>(new Set());
 
   const isDesecDomain = isDesecDomainClient(domain.domain);
   const isDynv6Domain = isDynv6DomainClient(domain.domain);
@@ -231,6 +234,102 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
     [availableTypes, recType]
   );
 
+  const importLiveFetchedRecords = useCallback(
+    async (silent = false, currentList: DnsRecordItem[] = []) => {
+      setFetchingLive(true);
+      if (!silent) {
+        setError('');
+        setNotice('');
+      }
+
+      try {
+        const res = await autoFetchDnsRecordsRealTime({
+          domain: domain.domain,
+          cloudflareToken: sessionToken || undefined,
+          zoneId: domain.cloudflareZoneId || undefined,
+          desecToken: desecToken || undefined,
+          dynv6Token: dynv6Token || undefined,
+        });
+
+        const existingKeys = new Set(
+          currentList.map(
+            (r) =>
+              `${r.type.toUpperCase()}|${(r.host || '@').toLowerCase()}|${r.value.trim().toLowerCase()}`
+          )
+        );
+
+        const toImport = res.records.filter(
+          (r) =>
+            r.type !== 'SOA' &&
+            r.type !== 'NS' &&
+            !existingKeys.has(
+              `${r.type.toUpperCase()}|${(r.host || '@').toLowerCase()}|${r.value.trim().toLowerCase()}`
+            )
+        );
+
+        if (toImport.length === 0) {
+          if (!silent) {
+            setNotice(
+              res.records.length > 0
+                ? `All ${res.records.length} live DNS records from ${res.detectedProvider} are already synced.`
+                : `Checked live DNS for ${domain.domain} (${res.detectedProvider}): no published records found yet.`
+            );
+            setTimeout(() => setNotice(''), 5500);
+          }
+          return;
+        }
+
+        const supabase = getSupabaseClient();
+        if (!supabase) return;
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const userId = session?.user?.id || domain.userId;
+
+        const rowsToInsert = toImport.map((r, idx) => ({
+          id: `dns_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          user_id: userId,
+          domain_id: domain.id,
+          domain: domain.domain,
+          record_type: r.type,
+          host: r.host || '@',
+          value: r.value,
+          ttl: r.ttl || 300,
+          priority: r.priority ?? null,
+          proxied: Boolean(r.proxied),
+          cloudflare_record_id: r.cloudflareRecordId ?? null,
+          sync_status: r.cloudflareRecordId ? 'cloudflare_synced' : 'propagated',
+        }));
+
+        const { data: inserted, error: insErr } = await supabase
+          .from('dns_records')
+          .insert(rowsToInsert)
+          .select('*');
+
+        if (insErr) throw insErr;
+
+        if (inserted && inserted.length > 0) {
+          const mapped = inserted.map(mapDnsRecordRow);
+          setRecords((prev) => {
+            const seenIds = new Set(prev.map((x) => x.id));
+            return [...mapped.filter((m) => !seenIds.has(m.id)), ...prev];
+          });
+          setNotice(
+            `Auto-fetched & synced ${mapped.length} live DNS record${mapped.length === 1 ? '' : 's'} from ${res.detectedProvider}.`
+          );
+          setTimeout(() => setNotice(''), 6000);
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setError(err?.message || 'Could not auto-fetch live DNS records.');
+        }
+      } finally {
+        setFetchingLive(false);
+      }
+    },
+    [domain.id, domain.domain, domain.cloudflareZoneId, domain.userId, sessionToken, desecToken, dynv6Token]
+  );
+
   const loadRecords = useCallback(async () => {
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -255,13 +354,19 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         return;
       }
 
-      setRecords((data || []).map(mapDnsRecordRow));
+      const mapped = (data || []).map(mapDnsRecordRow);
+      setRecords(mapped);
+
+      if (mapped.length === 0 && !autoFetchedDomainIdsRef.current.has(domain.id)) {
+        autoFetchedDomainIdsRef.current.add(domain.id);
+        void importLiveFetchedRecords(true, mapped);
+      }
     } catch {
       // ignore transient load failures
     } finally {
       setLoading(false);
     }
-  }, [domain.id]);
+  }, [domain.id, importLiveFetchedRecords]);
 
   useEffect(() => {
     setLoading(true);
@@ -826,6 +931,15 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => importLiveFetchedRecords(false, records)}
+            disabled={fetchingLive}
+            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${fetchingLive ? 'animate-spin' : ''}`} />
+            <span>{fetchingLive ? 'Fetching Live...' : 'Auto-Fetch Live DNS'}</span>
+          </button>
           {records.length > 0 && (
             <>
               <button

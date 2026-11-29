@@ -1,13 +1,27 @@
 import React, { useState, useEffect } from 'react';
 import { getSupabaseClient, mapDomainRow } from '../supabase';
-import { fetchJson } from '../utils/api';
-import { CloudflareDnsRecord, DomainRecord } from '../types';
-import { X, Cloud, Key, CheckCircle2, AlertCircle, Plus, Trash2, Loader2, Server } from 'lucide-react';
+import { autoFetchDnsRecordsRealTime, cleanDomainHost, fetchJson } from '../utils/api';
+import { AutoFetchDnsResult, CloudflareDnsRecord, DomainRecord } from '../types';
+import {
+  X,
+  Cloud,
+  Key,
+  CheckCircle2,
+  AlertCircle,
+  Plus,
+  Trash2,
+  Loader2,
+  Server,
+  Search,
+  Download,
+} from 'lucide-react';
 
 interface CloudflareConnectModalProps {
   domains: DomainRecord[];
   initialDomain?: DomainRecord | null;
   sessionTokensByDomain: Record<string, string>;
+  desecToken?: string;
+  dynv6Token?: string;
   onSaveSessionToken: (domainId: string, token: string) => void;
   onOpenNameservers: (domain: DomainRecord) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
@@ -27,6 +41,8 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   domains,
   initialDomain,
   sessionTokensByDomain,
+  desecToken,
+  dynv6Token,
   onSaveSessionToken,
   onOpenNameservers,
   onDomainUpdated,
@@ -46,10 +62,13 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   const [selectedZoneId, setSelectedZoneId] = useState('');
   const [verified, setVerified] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [fetchingAuto, setFetchingAuto] = useState(false);
+  const [savingImport, setSavingImport] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [canCreateZone, setCanCreateZone] = useState(false);
 
+  const [autoFetchData, setAutoFetchData] = useState<AutoFetchDnsResult | null>(null);
   const [records, setRecords] = useState<CloudflareDnsRecord[]>([]);
   const [recType, setRecType] = useState<'A' | 'CNAME' | 'TXT'>('A');
   const [recName, setRecName] = useState('@');
@@ -57,7 +76,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   const [recProxied, setRecProxied] = useState(true);
 
   const selectedDomainObj = domains.find((d) => d.id === selectedDomainId) || null;
-  const activeDomainName = selectedDomainObj?.domain || customDomain.trim().toLowerCase();
+  const activeDomainName = cleanDomainHost(selectedDomainObj?.domain || customDomain);
 
   useEffect(() => {
     if (selectedDomainObj) {
@@ -69,6 +88,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
       setSelectedZoneId(selectedDomainObj.cloudflareZoneId || '');
       setVerified(false);
       setRecords([]);
+      setAutoFetchData(null);
       setError('');
       setSuccess('');
       setCanCreateZone(false);
@@ -76,6 +96,11 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
       if (savedToken && selectedDomainObj.cloudflareZoneId) {
         loadExistingRecords(selectedDomainObj.cloudflareZoneId, savedToken);
       }
+    } else {
+      setAutoFetchData(null);
+      setRecords([]);
+      setError('');
+      setSuccess('');
     }
   }, [selectedDomainId]);
 
@@ -89,6 +114,239 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
       if (data.records) setRecords(data.records);
     } catch {
       // ignore initial list failure
+    }
+  };
+
+  const handleAutoFetchDns = async (overrideDomain?: string) => {
+    const target = cleanDomainHost(overrideDomain ?? activeDomainName);
+    if (!target || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(target)) {
+      setError('Enter or paste a valid domain name (e.g. myapp.dynv6.net, app.qzz.io, or example.com).');
+      return;
+    }
+
+    setFetchingAuto(true);
+    setError('');
+    setSuccess('');
+    setCanCreateZone(false);
+
+    try {
+      const res = await autoFetchDnsRecordsRealTime({
+        domain: target,
+        cloudflareToken: apiToken.trim() || undefined,
+        zoneId: selectedZoneId || undefined,
+        desecToken: desecToken || undefined,
+        dynv6Token: dynv6Token || undefined,
+      });
+
+      setAutoFetchData(res);
+      if (res.detectedProvider && (!accountLabel.trim() || accountLabel === 'External DNS Provider')) {
+        setAccountLabel(res.detectedProvider);
+      }
+
+      if (res.records.length > 0 || res.nameservers.length > 0) {
+        setSuccess(
+          `Found ${res.records.length} live DNS record${res.records.length === 1 ? '' : 's'} for ${res.domain} (${res.detectedProvider}).`
+        );
+      } else {
+        setSuccess(
+          `Checked ${res.domain}: no public DNS records are published yet. You can still save and configure nameservers or DNS records inside OpenHost.`
+        );
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Could not locate DNS records for this domain.');
+    } finally {
+      setFetchingAuto(false);
+    }
+  };
+
+  const handleSaveProviderAndImport = async () => {
+    if (!activeDomainName) return;
+    setSavingImport(true);
+    setError('');
+
+    try {
+      const supabase = getSupabaseClient();
+      if (!supabase) throw new Error('Supabase client is not initialized.');
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const userId = session?.user?.id || selectedDomainObj?.userId;
+      if (!userId) throw new Error('Sign in required to save domain settings.');
+
+      const resolvedProvider = (
+        accountLabel.trim() ||
+        autoFetchData?.detectedProvider ||
+        'External DNS Provider'
+      ).slice(0, 120);
+
+      const resolvedNs =
+        autoFetchData?.cloudflare?.nameservers?.length
+          ? autoFetchData.cloudflare.nameservers
+          : autoFetchData?.nameservers?.length
+            ? autoFetchData.nameservers
+            : autoFetchData?.parentNameservers?.length
+              ? autoFetchData.parentNameservers
+              : selectedDomainObj?.nameservers || [];
+
+      const isCfProvider =
+        Boolean(autoFetchData?.cloudflare?.zoneId) ||
+        resolvedNs.some((ns) => ns.toLowerCase().includes('cloudflare'));
+
+      let targetDomain: DomainRecord | null = selectedDomainObj;
+
+      if (selectedDomainObj) {
+        const { data: updatedRow, error: dbErr } = await supabase
+          .from('domains')
+          .update({
+            status: isCfProvider
+              ? 'cloudflare_connected'
+              : autoFetchData?.found
+                ? 'active'
+                : selectedDomainObj.status,
+            cloudflare_zone_id:
+              autoFetchData?.cloudflare?.zoneId || selectedDomainObj.cloudflareZoneId || null,
+            cloudflare_zone_name:
+              autoFetchData?.cloudflare?.zoneName || selectedDomainObj.cloudflareZoneName || null,
+            cloudflare_status:
+              autoFetchData?.cloudflare?.status ||
+              (autoFetchData?.found ? 'live_verified' : selectedDomainObj.cloudflareStatus || null),
+            cloudflare_nameservers:
+              autoFetchData?.cloudflare?.nameservers || selectedDomainObj.cloudflareNameservers || [],
+            cloudflare_account_label: resolvedProvider,
+            nameserver_mode:
+              resolvedNs.length > 0 ? 'custom' : selectedDomainObj.nameserverMode || 'default',
+            nameservers: resolvedNs.slice(0, 5),
+          })
+          .eq('id', selectedDomainObj.id)
+          .select('*')
+          .single();
+
+        if (dbErr) throw dbErr;
+        if (updatedRow) {
+          targetDomain = mapDomainRow(updatedRow);
+          onDomainUpdated(targetDomain);
+        }
+      } else {
+        // Check if this domain already belongs to user or insert a new external/custom domain
+        const existingMatch = domains.find(
+          (d) => d.domain.toLowerCase() === activeDomainName.toLowerCase()
+        );
+        if (existingMatch) {
+          const { data: updatedRow, error: dbErr } = await supabase
+            .from('domains')
+            .update({
+              status: isCfProvider ? 'cloudflare_connected' : 'active',
+              cloudflare_zone_id: autoFetchData?.cloudflare?.zoneId || existingMatch.cloudflareZoneId || null,
+              cloudflare_zone_name: autoFetchData?.cloudflare?.zoneName || existingMatch.cloudflareZoneName || null,
+              cloudflare_account_label: resolvedProvider,
+              nameserver_mode: resolvedNs.length > 0 ? 'custom' : existingMatch.nameserverMode || 'default',
+              nameservers: resolvedNs.slice(0, 5),
+            })
+            .eq('id', existingMatch.id)
+            .select('*')
+            .single();
+          if (dbErr) throw dbErr;
+          if (updatedRow) {
+            targetDomain = mapDomainRow(updatedRow);
+            onDomainUpdated(targetDomain);
+          }
+        } else {
+          const parts = activeDomainName.split('.');
+          const namePart = parts[0] || activeDomainName;
+          const tldPart = parts.length > 1 ? `.${parts.slice(1).join('.')}` : '.com';
+          const domainId = `dom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const nextYear = `${new Date().getFullYear() + 1}-12-31`;
+
+          const { data: insertedRow, error: insErr } = await supabase
+            .from('domains')
+            .insert({
+              id: domainId,
+              user_id: userId,
+              domain: activeDomainName,
+              name: namePart,
+              tld: tldPart,
+              provider_label: resolvedProvider,
+              status: isCfProvider ? 'cloudflare_connected' : 'active',
+              cloudflare_zone_id: autoFetchData?.cloudflare?.zoneId || null,
+              cloudflare_zone_name: autoFetchData?.cloudflare?.zoneName || null,
+              cloudflare_status: autoFetchData?.cloudflare?.status || 'live_verified',
+              cloudflare_nameservers: autoFetchData?.cloudflare?.nameservers || [],
+              cloudflare_account_label: resolvedProvider,
+              nameserver_mode: resolvedNs.length > 0 ? 'custom' : 'default',
+              nameservers: resolvedNs.slice(0, 5),
+              registrar_lock: true,
+              expires_at: nextYear,
+              auto_renew: true,
+            })
+            .select('*')
+            .single();
+
+          if (insErr) throw insErr;
+          if (insertedRow) {
+            targetDomain = mapDomainRow(insertedRow);
+            onDomainUpdated(targetDomain);
+            setSelectedDomainId(targetDomain.id);
+          }
+        }
+      }
+
+      // Import discovered DNS records (skipping NS/SOA or already-saved duplicates)
+      let importedCount = 0;
+      if (targetDomain && autoFetchData && autoFetchData.records.length > 0) {
+        const { data: existingRows } = await supabase
+          .from('dns_records')
+          .select('record_type, host, value')
+          .eq('domain_id', targetDomain.id);
+
+        const existingKeys = new Set(
+          (existingRows || []).map(
+            (r: any) =>
+              `${String(r.record_type || '').toUpperCase()}|${String(r.host || '').toLowerCase()}|${String(r.value || '').trim().toLowerCase()}`
+          )
+        );
+
+        const importable = autoFetchData.records.filter(
+          (r) =>
+            r.type !== 'SOA' &&
+            r.type !== 'NS' &&
+            !existingKeys.has(
+              `${r.type.toUpperCase()}|${(r.host || '@').toLowerCase()}|${r.value.trim().toLowerCase()}`
+            )
+        );
+
+        if (importable.length > 0) {
+          const rowsToInsert = importable.map((r, idx) => ({
+            id: `dns_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            user_id: userId,
+            domain_id: targetDomain!.id,
+            domain: targetDomain!.domain,
+            record_type: r.type,
+            host: r.host || '@',
+            value: r.value,
+            ttl: r.ttl || 300,
+            priority: r.priority ?? null,
+            proxied: Boolean(r.proxied),
+            cloudflare_record_id: r.cloudflareRecordId ?? null,
+            sync_status: r.cloudflareRecordId ? 'cloudflare_synced' : 'propagated',
+          }));
+
+          const { error: recErr } = await supabase.from('dns_records').insert(rowsToInsert);
+          if (!recErr) {
+            importedCount = rowsToInsert.length;
+          }
+        }
+      }
+
+      setSuccess(
+        importedCount > 0
+          ? `Connected ${activeDomainName} (${resolvedProvider}) and imported ${importedCount} live DNS record${importedCount === 1 ? '' : 's'} into your portal.`
+          : `Connected ${activeDomainName} (${resolvedProvider}) and synced nameservers.`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Could not save domain connection.');
+    } finally {
+      setSavingImport(false);
     }
   };
 
@@ -175,7 +433,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
         const msg = String(data.error || 'Could not connect Cloudflare zone.');
         if (/not a registered domain|invalid domain|failed to lookup registrar/i.test(msg)) {
           throw new Error(
-            `${msg} Cloudflare can only connect domains that are already registered at a real registrar or supported public suffix (e.g. Namecheap for .com, DigitalPlat for .us.kg / .dpdns.org). Note: deSEC (.dedyn.io) and Dynv6 (.dynv6.net) manage DNS directly inside OpenHost without needing Cloudflare.`
+            `${msg} Cloudflare can only manage domains registered at an external registrar or supported public suffix (e.g. .com, .us.kg, .qzz.io). For .dedyn.io or .dynv6.net domains, click "Auto-Fetch DNS" above — no Cloudflare token needed.`
           );
         }
         throw new Error(msg);
@@ -286,7 +544,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
             <div>
               <h2 className="text-base font-bold text-slate-900">DNS & Cloud Account Connect</h2>
               <p className="text-xs text-slate-500">
-                Link this domain to Cloudflare API or any external DNS provider & account label
+                Paste any domain to auto-fetch live DNS records (Cloudflare, Dynv6, deSEC, Vercel, Netlify, etc.)
               </p>
             </div>
           </div>
@@ -325,63 +583,178 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
             </div>
           )}
 
-          {/* Switch Between Domains + General Provider / Account Label */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {domains.length > 0 && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Switch Domain ({domains.length})
-                </label>
-                <select
-                  value={selectedDomainId}
-                  onChange={(e) => setSelectedDomainId(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-semibold text-blue-600"
-                >
-                  {domains.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.domain}
-                      {d.cloudflareAccountLabel ? ` · ${d.cloudflareAccountLabel}` : ''}
-                    </option>
-                  ))}
-                  <option value="">-- Enter custom domain --</option>
-                </select>
-              </div>
-            )}
+          {/* Switch Between Domains + Enter Any Custom Domain */}
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {domains.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Select Saved Domain ({domains.length})
+                  </label>
+                  <select
+                    value={selectedDomainId}
+                    onChange={(e) => setSelectedDomainId(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-semibold text-blue-600"
+                  >
+                    {domains.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.domain}
+                        {d.cloudflareAccountLabel ? ` · ${d.cloudflareAccountLabel}` : ''}
+                      </option>
+                    ))}
+                    <option value="">+ Paste another domain name</option>
+                  </select>
+                </div>
+              )}
 
-            <div className={domains.length > 0 ? '' : 'sm:col-span-2'}>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Provider / Account Name
-              </label>
-              <input
-                type="text"
-                maxLength={120}
-                value={accountLabel}
-                onChange={(e) => setAccountLabel(e.target.value)}
-                placeholder="e.g. Cloudflare, Vercel, Namecheap, Client Server"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs text-slate-900"
-              />
-            </div>
-
-            {!selectedDomainId && (
-              <div className="sm:col-span-2">
+              <div className={domains.length > 0 ? '' : 'sm:col-span-2'}>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Domain Name
+                  Provider / Account Label
                 </label>
                 <input
                   type="text"
-                  value={customDomain}
-                  onChange={(e) => setCustomDomain(e.target.value)}
-                  placeholder="Enter domain (e.g. myapp.pages.dev)"
+                  maxLength={120}
+                  value={accountLabel}
+                  onChange={(e) => setAccountLabel(e.target.value)}
+                  placeholder="Auto-detected or custom name (Vercel, Cloudflare, Dynv6...)"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs text-slate-900"
                 />
+              </div>
+            </div>
+
+            {(!selectedDomainId || domains.length === 0) && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Paste Domain Name (No API Key Needed)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={customDomain}
+                    onChange={(e) => setCustomDomain(e.target.value)}
+                    placeholder="e.g. myapp.dynv6.net, app.qzz.io, mysite.com"
+                    className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-xs text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    disabled={fetchingAuto || !activeDomainName}
+                    onClick={() => handleAutoFetchDns()}
+                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    {fetchingAuto ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
+                    <span>Auto-Fetch DNS</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectedDomainId && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl">
+                <div className="text-xs text-slate-700">
+                  Locate live records & provider automatically for{' '}
+                  <strong className="text-blue-700">{activeDomainName}</strong>
+                </div>
+                <button
+                  type="button"
+                  disabled={fetchingAuto || !activeDomainName}
+                  onClick={() => handleAutoFetchDns()}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {fetchingAuto ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  <span>Auto-Fetch Live DNS</span>
+                </button>
               </div>
             )}
           </div>
 
-          {/* API Key Input */}
-          <form onSubmit={handleVerifyToken} className="space-y-2.5">
+          {/* Universal Auto-Fetch Results */}
+          {autoFetchData && (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-bold text-slate-900">
+                    {autoFetchData.domain} ·{' '}
+                    <span className="text-emerald-700">{autoFetchData.detectedProvider}</span>
+                  </div>
+                  {(autoFetchData.nameservers.length > 0 ||
+                    (autoFetchData.parentNameservers && autoFetchData.parentNameservers.length > 0)) && (
+                    <div className="text-[11px] text-slate-600">
+                      Nameservers:{' '}
+                      {(autoFetchData.nameservers.length > 0
+                        ? autoFetchData.nameservers
+                        : autoFetchData.parentNameservers || []
+                      ).join(', ')}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={savingImport}
+                  onClick={handleSaveProviderAndImport}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  {savingImport ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {autoFetchData.records.length > 0
+                      ? `Save & Import ${autoFetchData.records.length} Record${autoFetchData.records.length === 1 ? '' : 's'}`
+                      : 'Connect Domain to Portal'}
+                  </span>
+                </button>
+              </div>
+
+              {autoFetchData.records.length > 0 ? (
+                <div className="border border-slate-200 bg-white rounded-xl overflow-hidden max-h-56 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Type</th>
+                        <th className="p-2.5">Host</th>
+                        <th className="p-2.5">Value</th>
+                        <th className="p-2.5 text-right">Source</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {autoFetchData.records.map((r) => (
+                        <tr key={r.id}>
+                          <td className="p-2.5 font-bold text-blue-700">{r.type}</td>
+                          <td className="p-2.5 font-medium text-slate-800">{r.host}</td>
+                          <td className="p-2.5 font-mono text-slate-600 break-all max-w-[200px]">
+                            {r.value}
+                          </td>
+                          <td className="p-2.5 text-right text-[11px] text-slate-500 whitespace-nowrap">
+                            {r.source}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500 bg-white border border-slate-200 rounded-xl p-3">
+                  No A, CNAME, MX, or TXT records have propagated publicly yet for{' '}
+                  <strong>{autoFetchData.domain}</strong>.
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Optional Cloudflare API Token Input */}
+          <form onSubmit={handleVerifyToken} className="space-y-2.5 pt-2 border-t border-slate-100">
             <label className="block text-xs font-semibold text-slate-700">
-              API Token for {activeDomainName || 'this domain'} (Cloudflare Zone:Edit · Session Only)
+              Optional: Cloudflare API Token for {activeDomainName || 'this domain'} (Zone:Edit · Write Sync)
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
@@ -390,7 +763,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
                   type="password"
                   value={apiToken}
                   onChange={(e) => setApiToken(e.target.value)}
-                  placeholder="Paste Cloudflare API Token..."
+                  placeholder="Paste Cloudflare API Token (only needed for Cloudflare Zone editing)..."
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 text-xs text-slate-900"
                 />
               </div>
@@ -455,7 +828,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
                   </>
                 ) : (
                   <div className="text-slate-600">
-                    Already copied your Cloudflare nameservers (e.g. courtney.ns.cloudflare.com)?
+                    Already know your provider nameservers (Cloudflare, Vercel, Dynv6, etc.)?
                   </div>
                 )}
               </div>

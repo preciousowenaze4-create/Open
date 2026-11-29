@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { getSupabaseClient, mapDomainRow } from '../supabase';
-import { verifyNameserversRealTime } from '../utils/api';
+import {
+  autoFetchDnsRecordsRealTime,
+  isDesecDomainClient,
+  isDynv6DomainClient,
+  verifyNameserversRealTime,
+} from '../utils/api';
 import {
   DomainRecord,
   NameserverVerificationResult,
@@ -233,6 +238,7 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
   const [nsList, setNsList] = useState<string[]>(['', '', '', '', '']);
   const [providerName, setProviderName] = useState('');
   const [saving, setSaving] = useState(false);
+  const [detectingNs, setDetectingNs] = useState(false);
   const [error, setError] = useState('');
   const [verification, setVerification] = useState<NameserverVerificationResult | null>(null);
 
@@ -267,6 +273,65 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     }
   };
 
+  const handleAutoDetectNameservers = async () => {
+    if (!activeDomain) return;
+    setDetectingNs(true);
+    setError('');
+    try {
+      const res = await autoFetchDnsRecordsRealTime({
+        domain: activeDomain.domain,
+        cloudflareToken: sessionToken || undefined,
+        zoneId: activeDomain.cloudflareZoneId || undefined,
+        desecToken: desecToken || undefined,
+        dynv6Token: dynv6Token || undefined,
+      });
+
+      const foundNs =
+        res.nameservers.length > 0
+          ? res.nameservers
+          : res.parentNameservers && res.parentNameservers.length > 0
+            ? res.parentNameservers
+            : isDynv6DomainClient(activeDomain.domain)
+              ? ['ns1.dynv6.com', 'ns2.dynv6.com']
+              : isDesecDomainClient(activeDomain.domain)
+                ? ['ns1.desec.io', 'ns2.desec.org']
+                : [];
+
+      if (foundNs.length === 0) {
+        setError(
+          `No live nameservers are delegated yet for ${activeDomain.domain}. Paste nameservers from Cloudflare, Vercel, or your registrar below.`
+        );
+        return;
+      }
+
+      setMode('custom');
+      setNsList([
+        foundNs[0] || '',
+        foundNs[1] || '',
+        foundNs[2] || '',
+        foundNs[3] || '',
+        foundNs[4] || '',
+      ]);
+      if (res.detectedProvider) {
+        setProviderName(res.detectedProvider);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Could not detect live nameservers right now.');
+    } finally {
+      setDetectingNs(false);
+    }
+  };
+
+  const getDefaultProviderNameservers = (dom: DomainRecord): { ns: string[]; label: string } => {
+    if (isDynv6DomainClient(dom.domain)) {
+      return { ns: ['ns1.dynv6.com', 'ns2.dynv6.com'], label: 'Dynv6 Managed DNS' };
+    }
+    if (isDesecDomainClient(dom.domain)) {
+      return { ns: ['ns1.desec.io', 'ns2.desec.org'], label: 'deSEC Managed DNS' };
+    }
+    return { ns: dom.nameservers || [], label: dom.providerLabel || 'Registry Default DNS' };
+  };
+
   const handleConfirmNameservers = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeDomain) return;
@@ -275,14 +340,15 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     setVerification(null);
     setSaving(true);
 
+    const defaults = getDefaultProviderNameservers(activeDomain);
     const payloadNs =
       mode === 'default'
-        ? ['ns1.openhost.world', 'ns2.openhost.world']
+        ? defaults.ns
         : nsList.map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 5);
 
     const finalProviderName =
       mode === 'default'
-        ? 'OpenHost Managed DNS'
+        ? defaults.label
         : (providerName.trim() || guessProviderClient(payloadNs) || 'Custom DNS Provider').slice(0, 120);
 
     try {
@@ -309,7 +375,7 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
           .from('domains')
           .update({
             nameserver_mode: mode,
-            nameservers: mode === 'custom' ? payloadNs : [],
+            nameservers: mode === 'custom' ? payloadNs : defaults.ns,
             cloudflare_account_label: verifiedResult?.detectedProvider || finalProviderName,
             status: isCf || activeDomain.cloudflareZoneId ? 'cloudflare_connected' : 'active',
             cloudflare_status:
@@ -329,11 +395,11 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
           verified: true,
           domain: activeDomain.domain,
           mode: 'default',
-          nameservers: ['ns1.openhost.world', 'ns2.openhost.world'],
+          nameservers: defaults.ns,
           nsChecks: [],
-          detectedProvider: 'OpenHost Managed DNS',
-          liveDomainNs: [],
-          liveMatched: false,
+          detectedProvider: defaults.label,
+          liveDomainNs: defaults.ns,
+          liveMatched: defaults.ns.length > 0,
           usesCloudflareNs: false,
           checkedAt: new Date().toISOString(),
         });
@@ -451,23 +517,34 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
               </label>
 
               <div className="p-5 space-y-4">
-                <label className="flex items-center gap-3.5 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="nsMode"
-                    checked={mode === 'custom'}
-                    onChange={() => setMode('custom')}
-                    className="w-4 h-4 text-blue-600 accent-blue-600 cursor-pointer"
-                  />
-                  <div>
-                    <span className="text-sm font-semibold text-slate-900 block">
-                      Use custom nameservers (enter below)
-                    </span>
-                    <span className="text-xs text-slate-500">
-                      Enter nameservers from Cloudflare, Vercel, Netlify, or any DNS host
-                    </span>
-                  </div>
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-3.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="nsMode"
+                      checked={mode === 'custom'}
+                      onChange={() => setMode('custom')}
+                      className="w-4 h-4 text-blue-600 accent-blue-600 cursor-pointer"
+                    />
+                    <div>
+                      <span className="text-sm font-semibold text-slate-900 block">
+                        Use custom nameservers (enter below)
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        Enter nameservers from Cloudflare, Vercel, Netlify, or any DNS host
+                      </span>
+                    </div>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAutoDetectNameservers}
+                    disabled={detectingNs}
+                    className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${detectingNs ? 'animate-spin' : ''}`} />
+                    <span>{detectingNs ? 'Detecting...' : 'Auto-Fetch Live NS'}</span>
+                  </button>
+                </div>
 
                 {mode === 'custom' && (
                   <div className="space-y-3.5 pt-2">

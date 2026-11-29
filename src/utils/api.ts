@@ -674,32 +674,117 @@ export async function searchDomainsRealTime(params: {
   }
 }
 
+export function cleanDomainHost(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .replace(/[/?#].*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.+$/, '')
+    .trim();
+}
+
 export async function liveDnsCheckRealTime(domain: string): Promise<LiveDnsLookupResult> {
+  const clean = cleanDomainHost(domain);
   try {
-    return await fetchJson(`/api/dns/live-check?domain=${encodeURIComponent(domain)}`);
+    return await fetchJson(`/api/dns/live-check?domain=${encodeURIComponent(clean)}`);
   } catch {
-    const [aRes, nsRes, txtRes] = await Promise.all([
-      fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=A`),
-      fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=NS`),
-      fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=TXT`),
-    ]);
-    const [aData, nsData, txtData] = await Promise.all([
-      aRes.json(),
-      nsRes.json(),
-      txtRes.json(),
+    const [aRes, aaaaRes, nsRes, cnameRes, mxRes, txtRes, wwwCnameRes] = await Promise.all([
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(clean)}&type=A`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(clean)}&type=AAAA`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(clean)}&type=NS`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(clean)}&type=CNAME`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(clean)}&type=MX`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(clean)}&type=TXT`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
+      fetch(`https://dns.google/resolve?name=${encodeURIComponent(`www.${clean}`)}&type=CNAME`).then((r) => r.json()).catch(() => ({ Answer: [], Status: 2 })),
     ]);
     const records = [
-      ...(aData.Answer || []).map((r: any) => ({ type: 'A', name: r.name, data: r.data, TTL: r.TTL })),
-      ...(nsData.Answer || []).map((r: any) => ({ type: 'NS', name: r.name, data: r.data, TTL: r.TTL })),
-      ...(txtData.Answer || []).map((r: any) => ({ type: 'TXT', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(aRes.Answer || []).map((r: any) => ({ type: 'A', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(aaaaRes.Answer || []).map((r: any) => ({ type: 'AAAA', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(nsRes.Answer || []).map((r: any) => ({ type: 'NS', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(cnameRes.Answer || []).map((r: any) => ({ type: 'CNAME', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(mxRes.Answer || []).map((r: any) => ({ type: 'MX', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(txtRes.Answer || []).map((r: any) => ({ type: 'TXT', name: r.name, data: r.data, TTL: r.TTL })),
+      ...(wwwCnameRes.Answer || []).filter((r: any) => r.type === 5).map((r: any) => ({ type: 'CNAME', name: r.name, data: r.data, TTL: r.TTL })),
     ];
     return {
-      domain,
+      domain: clean,
       records,
-      nameservers: (nsData.Answer || [])
+      nameservers: (nsRes.Answer || [])
         .filter((r: any) => r.type === 2)
-        .map((r: any) => String(r.data).replace(/\.$/, '')),
-      status: nsData.Status ?? aData.Status ?? 0,
+        .map((r: any) => String(r.data).replace(/\.$/, '').toLowerCase()),
+      status: nsRes.Status ?? aRes.Status ?? 0,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+}
+
+export async function autoFetchDnsRecordsRealTime(payload: {
+  domain: string;
+  cloudflareToken?: string;
+  zoneId?: string;
+  desecToken?: string;
+  dynv6Token?: string;
+}): Promise<import('../types').AutoFetchDnsResult> {
+  const clean = cleanDomainHost(payload.domain);
+  try {
+    return await fetchJson('/api/dns/auto-fetch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, domain: clean }),
+    });
+  } catch (err: any) {
+    // Public DoH fallback if API endpoint is unavailable
+    const live = await liveDnsCheckRealTime(clean);
+    const records: import('../types').AutoFetchedDnsRecord[] = live.records.map((r, idx) => {
+      const ansName = String(r.name || clean).replace(/\.$/, '').toLowerCase();
+      const host = ansName === clean ? '@' : ansName.endsWith(`.${clean}`) ? ansName.slice(0, ansName.length - clean.length - 1) : ansName;
+      let val = String(r.data || '').trim().replace(/\.$/, '');
+      let priority: number | undefined;
+      if (r.type === 'TXT' && val.startsWith('"') && val.endsWith('"')) {
+        val = val.slice(1, -1);
+      } else if (r.type === 'MX') {
+        const m = val.match(/^(\d+)\s+(.+)$/);
+        if (m) {
+          priority = parseInt(m[1], 10);
+          val = m[2].replace(/\.$/, '');
+        }
+      }
+      return {
+        id: `doh_${r.type}_${idx}`,
+        type: r.type,
+        host,
+        value: val,
+        ttl: r.TTL || 300,
+        priority,
+        source: 'Public Global DNS',
+      };
+    });
+
+    const nsList = live.nameservers || [];
+    const firstNs = nsList[0] || '';
+    const detectedProvider = firstNs.includes('cloudflare')
+      ? 'Cloudflare DNS'
+      : firstNs.includes('vercel')
+        ? 'Vercel DNS'
+        : firstNs.includes('dynv6') || isDynv6DomainClient(clean)
+          ? 'Dynv6 DNS'
+          : firstNs.includes('desec') || isDesecDomainClient(clean)
+            ? 'deSEC DNS'
+            : firstNs
+              ? `Custom DNS (${firstNs})`
+              : err?.message || 'External DNS Provider';
+
+    return {
+      domain: clean,
+      found: records.length > 0 || nsList.length > 0,
+      source: 'public_dns',
+      sourcesChecked: ['Google 8.8.8.8'],
+      detectedProvider,
+      nameservers: nsList,
+      cloudflare: null,
+      records,
       checkedAt: new Date().toISOString(),
     };
   }

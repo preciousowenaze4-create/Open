@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { getSupabaseClient, mapDomainRow, mapTicketRow } from '../supabase';
-import { liveDnsCheckRealTime } from '../utils/api';
+import { cleanDomainHost, liveDnsCheckRealTime } from '../utils/api';
 import {
   DomainRecord,
   LiveDnsLookupResult,
@@ -48,17 +48,33 @@ export const ManageDnsView: React.FC<{
   onSaveDynv6Token,
 }) => {
   const [selectedDomain, setSelectedDomain] = useState(domains[0]?.domain || '');
+  const [customInput, setCustomInput] = useState('');
+  const [useCustomLookup, setUseCustomLookup] = useState(domains.length === 0);
   const [liveDns, setLiveDns] = useState<LiveDnsLookupResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+
+  useEffect(() => {
+    if (domains.length > 0 && !selectedDomain) {
+      setSelectedDomain(domains[0].domain);
+      setUseCustomLookup(false);
+    } else if (domains.length === 0) {
+      setUseCustomLookup(true);
+    }
+  }, [domains, selectedDomain]);
+
+  const activeLookupDomain = cleanDomainHost(useCustomLookup ? customInput : selectedDomain);
 
   const runLiveLookup = async (domainName: string) => {
-    if (!domainName) return;
+    const clean = cleanDomainHost(domainName);
+    if (!clean) return;
     setLoading(true);
+    setLookupError('');
     try {
-      const data = await liveDnsCheckRealTime(domainName);
+      const data = await liveDnsCheckRealTime(clean);
       setLiveDns(data);
-    } catch {
-      // ignore lookup error
+    } catch (err: any) {
+      setLookupError(err?.message || 'Could not inspect live DNS right now.');
     } finally {
       setLoading(false);
     }
@@ -82,10 +98,16 @@ export const ManageDnsView: React.FC<{
 
       <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          {domains.length > 0 ? (
+          {domains.length > 0 && !useCustomLookup ? (
             <select
               value={selectedDomain}
-              onChange={(e) => setSelectedDomain(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === '__custom__') {
+                  setUseCustomLookup(true);
+                } else {
+                  setSelectedDomain(e.target.value);
+                }
+              }}
               className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-blue-600"
             >
               {domains.map((d) => (
@@ -93,28 +115,46 @@ export const ManageDnsView: React.FC<{
                   {d.domain}
                 </option>
               ))}
+              <option value="__custom__">+ Paste / Check any other domain...</option>
             </select>
           ) : (
-            <input
-              type="text"
-              value={selectedDomain}
-              onChange={(e) => setSelectedDomain(e.target.value)}
-              placeholder="Enter any domain to inspect live DNS..."
-              className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm"
-            />
+            <div className="flex-1 flex gap-2">
+              <input
+                type="text"
+                value={customInput}
+                onChange={(e) => setCustomInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runLiveLookup(customInput);
+                  }
+                }}
+                placeholder="Paste any domain to locate DNS records (e.g. app.qzz.io, mysite.com)..."
+                className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm"
+              />
+              {domains.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setUseCustomLookup(false)}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
+                >
+                  My Domains
+                </button>
+              )}
+            </div>
           )}
 
           <button
             type="button"
-            onClick={() => runLiveLookup(selectedDomain)}
-            disabled={loading || !selectedDomain}
+            onClick={() => runLiveLookup(activeLookupDomain)}
+            disabled={loading || !activeLookupDomain}
             className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Check DNS Propagation</span>
           </button>
 
-          {matched && (
+          {matched && !useCustomLookup && (
             <>
               <button
                 type="button"
@@ -130,17 +170,29 @@ export const ManageDnsView: React.FC<{
                 className="px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Cloud className="w-4 h-4 text-amber-500 fill-amber-500" />
-                <span>Cloudflare DNS</span>
+                <span>Connect / Auto-Fetch</span>
               </button>
             </>
           )}
         </div>
 
+        {lookupError && (
+          <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs">
+            {lookupError}
+          </div>
+        )}
+
         {liveDns && (
           <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+            <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span>
                 Domain: <strong className="text-blue-600">{liveDns.domain}</strong>
+                {liveDns.detectedProvider && (
+                  <>
+                    {' · Provider: '}
+                    <strong className="text-emerald-700">{liveDns.detectedProvider}</strong>
+                  </>
+                )}
               </span>
               <span className="tabular-nums">
                 Checked {new Date(liveDns.checkedAt).toLocaleTimeString()}
@@ -150,6 +202,7 @@ export const ManageDnsView: React.FC<{
               <thead className="border-b border-slate-200 text-slate-500">
                 <tr>
                   <th className="p-3">Type</th>
+                  <th className="p-3">Host</th>
                   <th className="p-3">Value</th>
                   <th className="p-3 text-right">TTL</th>
                 </tr>
@@ -157,15 +210,16 @@ export const ManageDnsView: React.FC<{
               <tbody className="divide-y divide-slate-100">
                 {liveDns.records.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="p-4 text-center text-slate-400">
-                      No public A, NS, or TXT records propagating yet.
+                    <td colSpan={4} className="p-4 text-center text-slate-400">
+                      No public A, AAAA, CNAME, NS, MX, or TXT records propagating yet.
                     </td>
                   </tr>
                 ) : (
                   liveDns.records.map((r, i) => (
                     <tr key={i}>
-                      <td className="p-3 font-bold">{r.type}</td>
-                      <td className="p-3 break-all text-slate-700">{r.data}</td>
+                      <td className="p-3 font-bold text-blue-700">{r.type}</td>
+                      <td className="p-3 text-slate-700 font-medium">{r.name || liveDns.domain}</td>
+                      <td className="p-3 break-all text-slate-700 font-mono">{r.data}</td>
                       <td className="p-3 text-right tabular-nums text-slate-500">{r.TTL}s</td>
                     </tr>
                   ))

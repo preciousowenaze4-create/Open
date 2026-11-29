@@ -1423,7 +1423,7 @@ app.post('/api/cloudflare/connect', async (req, res) => {
     return res.status(400).json({ error: 'Domain and Cloudflare API Token are required.' });
   }
 
-  const cleanDomain = String(domain).toLowerCase().trim();
+  const cleanDomain = cleanDomainInput(domain);
 
   try {
     let zone: any;
@@ -1997,44 +1997,510 @@ app.post('/api/dns/verify-record', async (req, res) => {
   }
 });
 
+function cleanDomainInput(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .replace(/[/?#].*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.+$/, '')
+    .trim();
+}
+
+function normalizeHostLabel(fqdnOrSub: string, rootDomain: string): string {
+  const clean = String(fqdnOrSub || '').toLowerCase().replace(/\.+$/, '').trim();
+  const root = cleanDomainInput(rootDomain);
+  if (!clean || clean === '@' || clean === root) return '@';
+  if (clean.endsWith(`.${root}`)) {
+    return clean.slice(0, clean.length - root.length - 1) || '@';
+  }
+  return clean;
+}
+
+function cleanDnsAnswerData(type: string, data: string): { value: string; priority?: number } {
+  let raw = String(data || '').trim();
+  const t = type.toUpperCase();
+  if (t === 'TXT' || t === 'SPF') {
+    if (raw.startsWith('"') && raw.endsWith('"')) {
+      raw = raw.slice(1, -1).replace(/"\s+"/g, '');
+    }
+    return { value: raw };
+  }
+  if (t === 'MX') {
+    const m = raw.match(/^(\d+)\s+(.+)$/);
+    if (m) {
+      return {
+        priority: parseInt(m[1], 10) || 10,
+        value: m[2].replace(/\.+$/, '').trim(),
+      };
+    }
+  }
+  if (t === 'CNAME' || t === 'NS' || t === 'PTR' || t === 'DNAME') {
+    return { value: raw.replace(/\.+$/, '').trim() };
+  }
+  return { value: raw };
+}
+
+async function queryDohSafe(qName: string, qType: string): Promise<{ Status: number; Answer?: { type: number; name?: string; TTL?: number; data: string }[] }> {
+  const tryGoogle = async () => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3500);
+    const resp = await fetch(
+      `https://dns.google/resolve?name=${encodeURIComponent(qName)}&type=${encodeURIComponent(qType)}`,
+      { signal: ctl.signal }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) throw new Error('Google DoH HTTP error');
+    return (await resp.json()) as { Status: number; Answer?: { type: number; name?: string; TTL?: number; data: string }[] };
+  };
+
+  const tryCloudflare = async () => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3500);
+    const resp = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(qName)}&type=${encodeURIComponent(qType)}`,
+      {
+        headers: { accept: 'application/dns-json' },
+        signal: ctl.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) throw new Error('Cloudflare DoH HTTP error');
+    return (await resp.json()) as { Status: number; Answer?: { type: number; name?: string; TTL?: number; data: string }[] };
+  };
+
+  try {
+    const g = await tryGoogle();
+    if (Array.isArray(g.Answer) && g.Answer.length > 0) return g;
+    const cf = await tryCloudflare().catch(() => null);
+    if (cf && Array.isArray(cf.Answer) && cf.Answer.length > 0) return cf;
+    return g;
+  } catch {
+    return await tryCloudflare().catch(() => ({ Status: 2, Answer: [] }));
+  }
+}
+
+const DOH_TYPE_CODE_MAP: Record<number, string> = {
+  1: 'A',
+  2: 'NS',
+  5: 'CNAME',
+  6: 'SOA',
+  12: 'PTR',
+  15: 'MX',
+  16: 'TXT',
+  28: 'AAAA',
+  33: 'SRV',
+  43: 'DS',
+  48: 'DNSKEY',
+  64: 'SVCB',
+  65: 'HTTPS',
+  99: 'SPF',
+  257: 'CAA',
+};
+
 app.get('/api/dns/live-check', async (req, res) => {
-  const domain = ((req.query.domain as string) || '').toLowerCase().trim();
+  const domain = cleanDomainInput(req.query.domain);
   if (!domain) {
     return res.status(400).json({ error: 'Domain query parameter is required.' });
   }
 
   try {
-    const [aRes, nsRes, txtRes] = await Promise.all([
-      fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=A`),
-      fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=NS`),
-      fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=TXT`),
+    const [aData, aaaaData, nsData, cnameData, mxData, txtData, wwwCnameData, wwwAData, vercelTxtData] = await Promise.all([
+      queryDohSafe(domain, 'A'),
+      queryDohSafe(domain, 'AAAA'),
+      queryDohSafe(domain, 'NS'),
+      queryDohSafe(domain, 'CNAME'),
+      queryDohSafe(domain, 'MX'),
+      queryDohSafe(domain, 'TXT'),
+      queryDohSafe(`www.${domain}`, 'CNAME'),
+      queryDohSafe(`www.${domain}`, 'A'),
+      queryDohSafe(`_vercel.${domain}`, 'TXT'),
     ]);
-    const [aData, nsData, txtData] = (await Promise.all([aRes.json(), nsRes.json(), txtRes.json()])) as any[];
 
-    const records = [
+    const rawAnswers = [
       ...(aData.Answer || []),
+      ...(aaaaData.Answer || []),
       ...(nsData.Answer || []),
+      ...(cnameData.Answer || []),
+      ...(mxData.Answer || []),
       ...(txtData.Answer || []),
-    ].map((ans: any) => ({
-      type: ans.type === 1 ? 'A' : ans.type === 2 ? 'NS' : ans.type === 16 ? 'TXT' : String(ans.type),
-      name: ans.name,
-      data: ans.data,
-      TTL: ans.TTL,
-    }));
+      ...(wwwCnameData.Answer || []),
+      ...(wwwAData.Answer || []),
+      ...(vercelTxtData.Answer || []),
+    ];
 
-    const nameservers = (nsData.Answer || [])
-      .filter((a: any) => a.type === 2)
-      .map((a: any) => a.data.replace(/\.$/, ''));
+    const seen = new Set<string>();
+    const records: { type: string; name: string; data: string; TTL: number }[] = [];
+    for (const ans of rawAnswers) {
+      const typeName = DOH_TYPE_CODE_MAP[ans.type] || String(ans.type);
+      const ansName = String(ans.name || domain).replace(/\.$/, '').toLowerCase();
+      const cleaned = cleanDnsAnswerData(typeName, String(ans.data || ''));
+      const val = typeName === 'MX' && cleaned.priority !== undefined ? `${cleaned.priority} ${cleaned.value}` : cleaned.value;
+      const key = `${typeName}|${ansName}|${val.toLowerCase()}`;
+      if (!val || seen.has(key)) continue;
+      seen.add(key);
+      records.push({
+        type: typeName,
+        name: ansName,
+        data: val,
+        TTL: typeof ans.TTL === 'number' ? ans.TTL : 300,
+      });
+    }
+
+    let nameservers = Array.from(
+      new Set(
+        (nsData.Answer || [])
+          .filter((a) => a.type === 2)
+          .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
+      )
+    );
+
+    if (nameservers.length === 0) {
+      const labels = domain.split('.');
+      if (labels.length >= 3) {
+        const parentHost = labels.slice(1).join('.');
+        const parentNsData = await queryDohSafe(parentHost, 'NS');
+        nameservers = Array.from(
+          new Set(
+            (parentNsData.Answer || [])
+              .filter((a) => a.type === 2)
+              .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
+          )
+        );
+      }
+    }
+
+    const detectedProvider =
+      (nameservers.length > 0 ? detectDnsProvider(nameservers[0]) : '') ||
+      (isDynv6Domain(domain) ? 'Dynv6 DNS' : isDesecDomain(domain) ? 'deSEC DNS' : '') ||
+      undefined;
 
     res.json({
       domain,
       records,
       nameservers,
+      detectedProvider,
       status: aData.Status ?? nsData.Status ?? 0,
       checkedAt: new Date().toISOString(),
     });
   } catch (err: any) {
     res.status(502).json({ error: err.message || 'Live DNS check failed.' });
+  }
+});
+
+app.post('/api/dns/auto-fetch', async (req, res) => {
+  const { domain, cloudflareToken, zoneId, desecToken, dynv6Token } = req.body || {};
+  const cleanDomain = cleanDomainInput(domain);
+
+  if (!cleanDomain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cleanDomain)) {
+    return res.status(400).json({ error: 'Enter a valid domain name (e.g. myapp.dynv6.net, app.qzz.io, or example.com).' });
+  }
+
+  try {
+    const sourcesChecked: string[] = [];
+    let primarySource: 'cloudflare_api' | 'dynv6_api' | 'desec_api' | 'public_dns' = 'public_dns';
+    let cloudflareMeta: {
+      zoneId: string;
+      zoneName: string;
+      status: string;
+      nameservers: string[];
+      accountLabel?: string;
+    } | null = null;
+
+    const merged: {
+      id: string;
+      type: string;
+      host: string;
+      value: string;
+      ttl: number;
+      priority?: number;
+      proxied?: boolean;
+      cloudflareRecordId?: string;
+      source: string;
+    }[] = [];
+    const dedupeKeys = new Set<string>();
+
+    const pushRecord = (rec: {
+      id: string;
+      type: string;
+      host: string;
+      value: string;
+      ttl?: number;
+      priority?: number;
+      proxied?: boolean;
+      cloudflareRecordId?: string;
+      source: string;
+    }) => {
+      const t = String(rec.type || 'A').toUpperCase().trim();
+      const h = normalizeHostLabel(rec.host || '@', cleanDomain);
+      const v = String(rec.value || '').trim().replace(/\.$/, '');
+      if (!v) return;
+      const key = `${t}|${h.toLowerCase()}|${v.toLowerCase()}`;
+      if (dedupeKeys.has(key)) return;
+      dedupeKeys.add(key);
+      merged.push({
+        id: rec.id,
+        type: t,
+        host: h,
+        value: v,
+        ttl: typeof rec.ttl === 'number' && rec.ttl > 0 ? rec.ttl : 300,
+        priority: rec.priority,
+        proxied: rec.proxied,
+        cloudflareRecordId: rec.cloudflareRecordId,
+        source: rec.source,
+      });
+    };
+
+    // 1. Optional Cloudflare API zone fetch
+    const cfToken = typeof cloudflareToken === 'string' ? cloudflareToken.trim() : '';
+    if (cfToken.length >= 10) {
+      try {
+        sourcesChecked.push('Cloudflare API');
+        let z: any = null;
+        if (zoneId) {
+          z = await cloudflareFetch(`/zones/${encodeURIComponent(String(zoneId))}`, cfToken);
+        } else {
+          const matched = await cloudflareFetch(`/zones?name=${encodeURIComponent(cleanDomain)}`, cfToken);
+          z = Array.isArray(matched) ? matched[0] : null;
+        }
+        if (z?.id) {
+          cloudflareMeta = {
+            zoneId: z.id,
+            zoneName: z.name,
+            status: z.status || 'active',
+            nameservers: z.name_servers || [],
+            accountLabel: z.account?.name || 'Cloudflare Account',
+          };
+          const cfRecs = await cloudflareFetch(`/zones/${encodeURIComponent(z.id)}/dns_records?per_page=100`, cfToken);
+          if (Array.isArray(cfRecs)) {
+            primarySource = 'cloudflare_api';
+            for (const r of cfRecs) {
+              pushRecord({
+                id: String(r.id),
+                type: r.type,
+                host: normalizeHostLabel(r.name, cleanDomain),
+                value: r.content,
+                ttl: r.ttl === 1 ? 300 : r.ttl,
+                priority: r.priority,
+                proxied: Boolean(r.proxied),
+                cloudflareRecordId: String(r.id),
+                source: 'Cloudflare Zone API',
+              });
+            }
+          }
+        }
+      } catch {
+        // Fallback smoothly to other DNS sources
+      }
+    }
+
+    // 2. Dynv6 API v2 fetch (if Dynv6 zone and token configured)
+    const effDynv6Token = String(dynv6Token || getDynv6EnvToken()).trim();
+    if (isDynv6Domain(cleanDomain) && effDynv6Token) {
+      try {
+        sourcesChecked.push('Dynv6 Live API');
+        const zones = await dynv6Fetch('/zones', effDynv6Token);
+        const zone = Array.isArray(zones)
+          ? zones.find((z: any) => String(z.name || '').toLowerCase() === cleanDomain)
+          : null;
+        if (zone) {
+          primarySource = 'dynv6_api';
+          if (zone.ipv4address) {
+            pushRecord({
+              id: `dynv6_a_${zone.id}`,
+              type: 'A',
+              host: '@',
+              value: String(zone.ipv4address),
+              ttl: 60,
+              source: 'Dynv6 API',
+            });
+          }
+          if (zone.ipv6prefix) {
+            pushRecord({
+              id: `dynv6_aaaa_${zone.id}`,
+              type: 'AAAA',
+              host: '@',
+              value: String(zone.ipv6prefix),
+              ttl: 60,
+              source: 'Dynv6 API',
+            });
+          }
+          const recs = await dynv6Fetch(`/zones/${zone.id}/records`, effDynv6Token).catch(() => []);
+          if (Array.isArray(recs)) {
+            for (const r of recs) {
+              pushRecord({
+                id: `dynv6_${r.id}`,
+                type: r.type,
+                host: r.name ? normalizeHostLabel(r.name, cleanDomain) : '@',
+                value: r.data,
+                ttl: 60,
+                priority: typeof r.priority === 'number' ? r.priority : undefined,
+                source: 'Dynv6 API',
+              });
+            }
+          }
+        }
+      } catch {
+        // Continue to DoH
+      }
+    }
+
+    // 3. deSEC API v1 fetch (if .dedyn.io and token configured)
+    const effDesecToken = String(desecToken || getDesecEnvToken()).trim();
+    if (isDesecDomain(cleanDomain) && effDesecToken) {
+      try {
+        sourcesChecked.push('deSEC Live API');
+        const rrsets = await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/rrsets/`, effDesecToken);
+        if (Array.isArray(rrsets)) {
+          primarySource = 'desec_api';
+          for (const rr of rrsets) {
+            const rType = String(rr.type || '').toUpperCase();
+            if (rType === 'SOA' || rType === 'DNSKEY' || rType === 'NSEC3PARAM') continue;
+            const rHost = rr.subname ? String(rr.subname) : '@';
+            const recValues = Array.isArray(rr.records) ? rr.records : [];
+            for (let i = 0; i < recValues.length; i++) {
+              const cleaned = cleanDnsAnswerData(rType, String(recValues[i]));
+              pushRecord({
+                id: `desec_${rType}_${rHost}_${i}`,
+                type: rType,
+                host: rHost,
+                value: cleaned.value,
+                ttl: typeof rr.ttl === 'number' ? rr.ttl : 3600,
+                priority: cleaned.priority,
+                source: 'deSEC API',
+              });
+            }
+          }
+        }
+      } catch {
+        // Continue to DoH
+      }
+    }
+
+    // 4. Universal Global Public DNS discovery (works for ANY provider without an API token)
+    sourcesChecked.push('Google 8.8.8.8 & Cloudflare 1.1.1.1');
+    const [aRes, aaaaRes, cnameRes, nsRes, mxRes, txtRes, wwwCnameRes, wwwARes, vercelTxtRes, dmarcTxtRes] =
+      await Promise.all([
+        queryDohSafe(cleanDomain, 'A'),
+        queryDohSafe(cleanDomain, 'AAAA'),
+        queryDohSafe(cleanDomain, 'CNAME'),
+        queryDohSafe(cleanDomain, 'NS'),
+        queryDohSafe(cleanDomain, 'MX'),
+        queryDohSafe(cleanDomain, 'TXT'),
+        queryDohSafe(`www.${cleanDomain}`, 'CNAME'),
+        queryDohSafe(`www.${cleanDomain}`, 'A'),
+        queryDohSafe(`_vercel.${cleanDomain}`, 'TXT'),
+        queryDohSafe(`_dmarc.${cleanDomain}`, 'TXT'),
+      ]);
+
+    const dohQueries: { hostLabel: string; expectedType: string; res: any }[] = [
+      { hostLabel: '@', expectedType: 'A', res: aRes },
+      { hostLabel: '@', expectedType: 'AAAA', res: aaaaRes },
+      { hostLabel: '@', expectedType: 'CNAME', res: cnameRes },
+      { hostLabel: '@', expectedType: 'MX', res: mxRes },
+      { hostLabel: '@', expectedType: 'TXT', res: txtRes },
+      { hostLabel: 'www', expectedType: 'CNAME', res: wwwCnameRes },
+      { hostLabel: 'www', expectedType: 'A', res: wwwARes },
+      { hostLabel: '_vercel', expectedType: 'TXT', res: vercelTxtRes },
+      { hostLabel: '_dmarc', expectedType: 'TXT', res: dmarcTxtRes },
+    ];
+
+    for (const q of dohQueries) {
+      const answers = Array.isArray(q.res?.Answer) ? q.res.Answer : [];
+      for (let i = 0; i < answers.length; i++) {
+        const ans = answers[i];
+        const actualType = DOH_TYPE_CODE_MAP[ans.type] || q.expectedType;
+        // Skip chained A records returned from a CNAME lookup if they belong to the target host rather than apex/www
+        if (q.hostLabel === 'www' && q.expectedType === 'CNAME' && actualType !== 'CNAME') continue;
+        const cleaned = cleanDnsAnswerData(actualType, String(ans.data || ''));
+        pushRecord({
+          id: `doh_${actualType}_${q.hostLabel}_${i}`,
+          type: actualType,
+          host: q.hostLabel,
+          value: cleaned.value,
+          ttl: typeof ans.TTL === 'number' ? ans.TTL : 300,
+          priority: cleaned.priority,
+          source: 'Public Global DNS',
+        });
+      }
+    }
+
+    let nameservers = Array.from(
+      new Set(
+        [
+          ...(cloudflareMeta?.nameservers || []),
+          ...(nsRes.Answer || []).filter((a) => a.type === 2).map((a) => String(a.data)),
+        ]
+          .map((n) => n.replace(/\.$/, '').toLowerCase())
+          .filter(Boolean)
+      )
+    );
+
+    let parentNameservers: string[] = [];
+    if (nameservers.length === 0) {
+      const labels = cleanDomain.split('.');
+      if (labels.length >= 3) {
+        const parentHost = labels.slice(1).join('.');
+        const parentNs = await queryDohSafe(parentHost, 'NS');
+        parentNameservers = Array.from(
+          new Set(
+            (parentNs.Answer || [])
+              .filter((a) => a.type === 2)
+              .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
+              .filter(Boolean)
+          )
+        );
+      } else if (isDynv6Domain(cleanDomain)) {
+        nameservers = ['ns1.dynv6.com', 'ns2.dynv6.com'];
+      } else if (isDesecDomain(cleanDomain)) {
+        nameservers = ['ns1.desec.io', 'ns2.desec.org'];
+      }
+    }
+
+    // Detect provider intelligently from Cloudflare metadata, Nameservers, CNAME targets, or ARIN RDAP IP
+    let detectedProvider = '';
+    if (cloudflareMeta) {
+      detectedProvider = `Cloudflare (${cloudflareMeta.accountLabel || 'Cloudflare DNS'})`;
+    } else if (nameservers.length > 0) {
+      detectedProvider = detectDnsProvider(nameservers[0]);
+    } else {
+      const cnameRec = merged.find((r) => r.type === 'CNAME');
+      if (cnameRec) {
+        detectedProvider = detectPlatformFromText(cnameRec.value) || '';
+      }
+      if (!detectedProvider) {
+        const aRec = merged.find((r) => r.type === 'A' && isPublicRoutableIp(r.value));
+        if (aRec) {
+          const info = await lookupIpRealInternetInfo(aRec.value).catch(() => null);
+          if (info?.providerName) detectedProvider = info.providerName;
+        }
+      }
+      if (!detectedProvider && parentNameservers.length > 0) {
+        detectedProvider = detectDnsProvider(parentNameservers[0]);
+      }
+      if (!detectedProvider && isDynv6Domain(cleanDomain)) detectedProvider = 'Dynv6 DNS';
+      if (!detectedProvider && isDesecDomain(cleanDomain)) detectedProvider = 'deSEC DNS';
+      if (!detectedProvider && merged.some((r) => r.type === 'TXT')) {
+        const txt = merged.find((r) => r.type === 'TXT');
+        if (txt) detectedProvider = detectTxtRecordProvider(txt.value, txt.host) || '';
+      }
+    }
+
+    res.json({
+      domain: cleanDomain,
+      found: merged.length > 0 || nameservers.length > 0,
+      source: primarySource,
+      sourcesChecked,
+      detectedProvider: detectedProvider || 'External DNS Provider',
+      nameservers,
+      parentNameservers,
+      cloudflare: cloudflareMeta,
+      records: merged,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(502).json({ error: err.message || 'Could not auto-fetch DNS records for this domain.' });
   }
 });
 
@@ -2066,7 +2532,7 @@ function detectDnsProvider(ns: string): string {
 
 app.post('/api/dns/verify-nameservers', async (req, res) => {
   const { domain, nameservers, mode, apiToken, providerName } = req.body || {};
-  const cleanDomain = String(domain || '').toLowerCase().trim();
+  const cleanDomain = cleanDomainInput(domain);
   if (!cleanDomain) {
     return res.status(400).json({ error: 'Domain name is required.' });
   }

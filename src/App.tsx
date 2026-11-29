@@ -188,7 +188,12 @@ function PortalAppContent() {
   const activeDomainObj = domains.find((d) => d.id === activeDomainId) || domains[0] || null;
 
   const handleDomainUpdated = (updated: DomainRecord) => {
-    setDomains((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+    setDomains((prev) =>
+      prev.some((d) => d.id === updated.id)
+        ? prev.map((d) => (d.id === updated.id ? updated : d))
+        : [updated, ...prev]
+    );
+    setActiveDomainId((curr) => curr || updated.id);
   };
 
   const handleDomainDeleted = (domainId: string) => {
@@ -655,6 +660,8 @@ function PortalAppContent() {
           domains={domains}
           initialDomain={cloudflareModalDomain}
           sessionTokensByDomain={sessionTokensByDomain}
+          desecToken={desecToken}
+          dynv6Token={dynv6Token}
           onSaveSessionToken={handleSaveSessionToken}
           onOpenNameservers={(d) => handleSelectDomainAction(d, 'manage_nameservers')}
           onDomainUpdated={handleDomainUpdated}

@@ -146,7 +146,39 @@ export interface LiveDnsLookupResult {
     TTL: number;
   }[];
   nameservers: string[];
+  detectedProvider?: string;
   status: number;
+  checkedAt: string;
+}
+
+export interface AutoFetchedDnsRecord {
+  id: string;
+  type: string;
+  host: string;
+  value: string;
+  ttl: number;
+  priority?: number;
+  proxied?: boolean;
+  cloudflareRecordId?: string;
+  source: string;
+}
+
+export interface AutoFetchDnsResult {
+  domain: string;
+  found: boolean;
+  source: 'cloudflare_api' | 'dynv6_api' | 'desec_api' | 'public_dns';
+  sourcesChecked: string[];
+  detectedProvider: string;
+  nameservers: string[];
+  parentNameservers?: string[];
+  cloudflare?: {
+    zoneId: string;
+    zoneName: string;
+    status: string;
+    nameservers: string[];
+    accountLabel?: string;
+  } | null;
+  records: AutoFetchedDnsRecord[];
   checkedAt: string;
 }
 

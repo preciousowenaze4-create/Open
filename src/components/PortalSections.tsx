@@ -1,16 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { getSupabaseClient, mapDomainRow, mapTicketRow } from '../supabase';
-import { cleanDomainHost, liveDnsCheckRealTime } from '../utils/api';
+import { getSupabaseClient, mapDomainRow, mapPublishedSiteRow, mapTicketRow } from '../supabase';
+import {
+  buildWebsiteRealTime,
+  cleanDomainHost,
+  deletePublishedSiteFromSupabase,
+  liveDnsCheckRealTime,
+  savePublishedSiteToSupabase,
+} from '../utils/api';
 import {
   DomainRecord,
   LiveDnsLookupResult,
   PortalSection,
+  PublishedSiteRecord,
   ShopOrder,
   SupportTicket,
   UserProfile,
 } from '../types';
 import { DnsRecordsEditor } from './DnsRecordsEditor';
-import { DomainManageMenu } from './DomainManagementViews';
+import { DomainManageMenu, VercelConnectPanel } from './DomainManagementViews';
 import { DomainDiagnosticsPanel } from './DomainDiagnosticsPanel';
 import {
   RefreshCw,
@@ -24,6 +31,11 @@ import {
   Send,
   Globe,
   Server,
+  Sparkles,
+  ShieldCheck,
+  Zap,
+  Loader2,
+  Plus,
 } from 'lucide-react';
 
 export const ManageDnsView: React.FC<{
@@ -708,3 +720,422 @@ export const BillingView: React.FC<{
     </div>
   </div>
 );
+
+export const ServicesView: React.FC<{
+  profile: UserProfile;
+  domains: DomainRecord[];
+  publishedSites: PublishedSiteRecord[];
+  activeDomain: DomainRecord | null;
+  onSelectDomain: (domain: DomainRecord) => void;
+  onNavigate: (sec: PortalSection) => void;
+  onDomainUpdated: (domain: DomainRecord) => void;
+  onSitePublished: (site: PublishedSiteRecord) => void;
+  onSiteDeleted: (domainName: string) => void;
+  sessionTokensByDomain?: Record<string, string>;
+  desecToken?: string;
+  dynv6Token?: string;
+  vercelToken?: string;
+  onSaveVercelToken?: (token: string) => void;
+}> = ({
+  profile,
+  domains,
+  publishedSites,
+  activeDomain,
+  onSelectDomain,
+  onNavigate,
+  onDomainUpdated,
+  onSitePublished,
+  onSiteDeleted,
+  sessionTokensByDomain,
+  desecToken,
+  dynv6Token,
+  vercelToken,
+  onSaveVercelToken,
+}) => {
+  const [selectedDomainId, setSelectedDomainId] = useState(
+    activeDomain?.id || domains[0]?.id || ''
+  );
+  const [businessName, setBusinessName] = useState(profile.displayName || '');
+  const [description, setDescription] = useState('');
+  const [building, setBuilding] = useState(false);
+  const [deletingSiteDomain, setDeletingSiteDomain] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (activeDomain?.id) {
+      setSelectedDomainId(activeDomain.id);
+    } else if (domains[0]?.id && !domains.some((d) => d.id === selectedDomainId)) {
+      setSelectedDomainId(domains[0].id);
+    }
+  }, [activeDomain?.id, domains]);
+
+  const currentDomain = domains.find((d) => d.id === selectedDomainId) || domains[0] || null;
+  const activeSites = domains.filter((d) => Boolean(d.siteUrl));
+  const vercelConnectedCount = domains.filter((d) => Boolean(d.vercelProjectId)).length;
+  const sslReadyCount = domains.filter(
+    (d) => Boolean(d.cloudflareZoneId || (d.nameservers && d.nameservers.length > 0))
+  ).length;
+
+  const handleBuildSite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentDomain) {
+      onNavigate('register_domain');
+      return;
+    }
+    setBuilding(true);
+    setError('');
+    setNotice('');
+    try {
+      const built = await buildWebsiteRealTime({
+        domain: currentDomain.domain,
+        businessName: businessName.trim() || currentDomain.name,
+        description:
+          description.trim() || 'Live website with global edge SSL and custom domain hosting.',
+        ownerName: profile.displayName,
+      });
+
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const saved = await savePublishedSiteToSupabase(supabase, {
+          userId: profile.uid,
+          domainId: currentDomain.id,
+          domain: currentDomain.domain,
+          title: built.title,
+          description: built.description,
+          htmlContent: built.htmlContent,
+          siteUrl: built.siteUrl,
+        });
+        if (saved.domainRow) onDomainUpdated(mapDomainRow(saved.domainRow));
+        if (saved.siteRow) {
+          onSitePublished(mapPublishedSiteRow(saved.siteRow));
+        }
+        setNotice(
+          saved.needsSqlMigration
+            ? `Website built for ${currentDomain.domain}! Run supabase/schema.sql in Supabase SQL Editor to store site HTML permanently.`
+            : `Website published and permanently saved for ${currentDomain.domain}.`
+        );
+      }
+      setDescription('');
+    } catch (err: any) {
+      setError(err?.message || 'Could not publish website.');
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const handleRebuildQuick = async (dom: DomainRecord) => {
+    const existingSite = publishedSites.find((s) => s.domain === dom.domain);
+    setSelectedDomainId(dom.id);
+    onSelectDomain(dom);
+    setBuilding(true);
+    setError('');
+    setNotice('');
+    try {
+      const built = await buildWebsiteRealTime({
+        domain: dom.domain,
+        businessName: existingSite?.title || dom.name,
+        description:
+          existingSite?.description || 'Live website with global edge SSL and custom domain hosting.',
+        ownerName: profile.displayName,
+      });
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const saved = await savePublishedSiteToSupabase(supabase, {
+          userId: profile.uid,
+          domainId: dom.id,
+          domain: dom.domain,
+          title: built.title,
+          description: built.description,
+          htmlContent: built.htmlContent,
+          siteUrl: built.siteUrl,
+        });
+        if (saved.domainRow) onDomainUpdated(mapDomainRow(saved.domainRow));
+        if (saved.siteRow) onSitePublished(mapPublishedSiteRow(saved.siteRow));
+      }
+      setNotice(`Rebuilt & saved website for ${dom.domain}.`);
+    } catch (err: any) {
+      setError(err?.message || 'Could not rebuild website.');
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const handleDeleteSite = async (dom: DomainRecord) => {
+    const supabase = getSupabaseClient();
+    if (!supabase || deletingSiteDomain) return;
+    setDeletingSiteDomain(dom.domain);
+    setError('');
+    try {
+      await deletePublishedSiteFromSupabase(supabase, profile.uid, dom.domain);
+      const { data: updatedRow, error: domErr } = await supabase
+        .from('domains')
+        .update({ site_url: null })
+        .eq('id', dom.id)
+        .select('*')
+        .single();
+      if (!domErr && updatedRow) {
+        onDomainUpdated(mapDomainRow(updatedRow));
+      }
+      onSiteDeleted(dom.domain);
+      setNotice(`Removed hosted website for ${dom.domain}.`);
+    } catch (err: any) {
+      setError(err?.message || 'Could not remove website.');
+    } finally {
+      setDeletingSiteDomain(null);
+    }
+  };
+
+  return (
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <div className="text-xs text-slate-500 flex items-center gap-2">
+        <button type="button" onClick={() => onNavigate('dashboard')} className="hover:text-blue-600 cursor-pointer">
+          Portal Home
+        </button>
+        <span>/</span>
+        <span className="text-blue-600 font-medium">Free Websites & Services</span>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900">
+            Free Websites, SSL & Hosting Services
+          </h1>
+          <p className="text-xs text-slate-600 mt-1">
+            Permanently hosted HTML websites synced with Supabase plus 1-click Vercel custom-domain hosting.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('register_domain')}
+          className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Get New Domain</span>
+        </button>
+      </div>
+
+      {/* Summary Stats */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Sparkles className="w-5 h-5 text-indigo-600" />
+            <span className="text-sm font-medium text-slate-700">Published Sites</span>
+          </div>
+          <span className="text-2xl font-light tabular-nums text-blue-600">
+            {activeSites.length}
+          </span>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Zap className="w-5 h-5 text-slate-900" />
+            <span className="text-sm font-medium text-slate-700">Vercel Projects</span>
+          </div>
+          <span className="text-2xl font-light tabular-nums text-blue-600">
+            {vercelConnectedCount}
+          </span>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <ShieldCheck className="w-5 h-5 text-emerald-600" />
+            <span className="text-sm font-medium text-slate-700">DNS & SSL Ready</span>
+          </div>
+          <span className="text-2xl font-light tabular-nums text-blue-600">
+            {sslReadyCount}
+          </span>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-medium flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Quick Build / Publish Website Form */}
+      <form onSubmit={handleBuildSite} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Build & Permanently Save Website</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Generated pages stay live at <span className="font-mono">/site/&lt;domain&gt;</span> and on your custom domain across redeploys.
+            </p>
+          </div>
+        </div>
+
+        {domains.length === 0 ? (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3 text-xs">
+            <span className="text-slate-600">Claim a free domain first to publish a website or attach Vercel hosting.</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('register_domain')}
+              className="px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg cursor-pointer shrink-0"
+            >
+              Find a Domain
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Target Domain</label>
+              <select
+                value={selectedDomainId}
+                onChange={(e) => {
+                  setSelectedDomainId(e.target.value);
+                  const found = domains.find((d) => d.id === e.target.value);
+                  if (found) onSelectDomain(found);
+                }}
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 font-semibold"
+              >
+                {domains.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.domain}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Business / App Name</label>
+              <input
+                type="text"
+                value={businessName}
+                onChange={(e) => setBusinessName(e.target.value)}
+                placeholder="e.g. Aicraft App"
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Website Description</label>
+              <textarea
+                rows={2}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe what your site offers..."
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 resize-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2 flex justify-end">
+              <button
+                type="submit"
+                disabled={building}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+              >
+                {building ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>{building ? 'Publishing & Saving...' : 'Build & Publish Free Website'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </form>
+
+      {/* Hosted Websites List */}
+      <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200">
+        <div className="px-5 py-3.5 bg-slate-50/70 rounded-t-2xl flex items-center justify-between text-xs font-bold text-slate-700">
+          <span>Your Hosted Websites</span>
+          <span>{activeSites.length} active</span>
+        </div>
+
+        {activeSites.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">
+            No websites published yet. Pick a domain above and publish your first site for free.
+          </div>
+        ) : (
+          activeSites.map((dom) => {
+            const siteMeta = publishedSites.find((s) => s.domain === dom.domain);
+            return (
+              <div
+                key={dom.id}
+                className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <a
+                      href={dom.siteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-bold text-blue-600 hover:underline inline-flex items-center gap-1 text-sm"
+                    >
+                      <span>{dom.domain}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                    {siteMeta && (
+                      <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[11px] font-semibold">
+                        Saved in Supabase
+                      </span>
+                    )}
+                    {dom.vercelProjectName && (
+                      <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-full text-[11px] font-semibold">
+                        Vercel: {dom.vercelProjectName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-600 truncate">
+                    {siteMeta ? `${siteMeta.title} — ${siteMeta.description}` : `Hosted at ${dom.siteUrl}`}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <a
+                    href={dom.siteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1"
+                  >
+                    <span>Open Site</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <button
+                    type="button"
+                    disabled={building}
+                    onClick={() => handleRebuildQuick(dom)}
+                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer"
+                  >
+                    Rebuild
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingSiteDomain === dom.domain}
+                    onClick={() => handleDeleteSite(dom)}
+                    className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                    title="Delete hosted website"
+                  >
+                    {deletingSiteDomain === dom.domain ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* 1-Click Vercel Project Hosting Connect for Current Domain */}
+      {currentDomain && (
+        <VercelConnectPanel
+          domain={currentDomain}
+          vercelToken={vercelToken}
+          onSaveVercelToken={onSaveVercelToken}
+          cloudflareToken={sessionTokensByDomain?.[currentDomain.id]}
+          desecToken={desecToken}
+          dynv6Token={dynv6Token}
+          onDomainUpdated={onDomainUpdated}
+        />
+      )}
+    </div>
+  );
+};
+

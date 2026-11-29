@@ -2,6 +2,12 @@ import React, { useState } from 'react';
 import { getSupabaseClient, mapDomainRow } from '../supabase';
 import { DomainRecord, PortalSection } from '../types';
 import {
+  deprovisionLiveDomainRealTime,
+  deletePublishedSiteFromSupabase,
+  isDesecDomainClient,
+  isDynv6DomainClient,
+} from '../utils/api';
+import {
   Search,
   Plus,
   Cloud,
@@ -18,6 +24,7 @@ import {
   X,
   Copy,
   Check,
+  Loader2,
 } from 'lucide-react';
 
 interface MyDomainsViewProps {
@@ -28,7 +35,9 @@ interface MyDomainsViewProps {
   onNavigate: (section: PortalSection) => void;
   onBuildSite: (domain: DomainRecord) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
-  onDomainDeleted: (domainId: string) => void;
+  onDomainDeleted: (domainId: string, domainName?: string) => void;
+  desecToken?: string;
+  dynv6Token?: string;
 }
 
 export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
@@ -40,12 +49,15 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
   onBuildSite,
   onDomainUpdated,
   onDomainDeleted,
+  desecToken,
+  dynv6Token,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [viewFilter, setViewFilter] = useState<'all' | 'cloudflare' | 'pending'>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const perPage = 10;
 
@@ -119,12 +131,33 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
 
   const handleDeleteDomain = async (domain: DomainRecord) => {
     const supabase = getSupabaseClient();
-    if (!supabase) return;
-    const { error } = await supabase.from('domains').delete().eq('id', domain.id);
-    if (!error) {
-      onDomainDeleted(domain.id);
+    if (!supabase || deletingId) return;
+    setDeletingId(domain.id);
+    try {
+      if (isDynv6DomainClient(domain.domain) || isDesecDomainClient(domain.domain)) {
+        await deprovisionLiveDomainRealTime({
+          domain: domain.domain,
+          desecToken: desecToken || undefined,
+          dynv6Token: dynv6Token || undefined,
+        }).catch(() => {});
+      }
+
+      await supabase
+        .from('orders')
+        .delete()
+        .eq('user_id', domain.userId)
+        .eq('domain', domain.domain);
+
+      await deletePublishedSiteFromSupabase(supabase, domain.userId, domain.domain);
+
+      const { error } = await supabase.from('domains').delete().eq('id', domain.id);
+      if (!error) {
+        onDomainDeleted(domain.id, domain.domain);
+      }
+    } finally {
+      setDeletingId(null);
+      setOpenMenuId(null);
     }
-    setOpenMenuId(null);
   };
 
   const renderMenuItems = (d: DomainRecord) => (
@@ -209,11 +242,16 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
       <div className="my-1 border-t border-slate-100" />
       <button
         type="button"
+        disabled={deletingId === d.id}
         onClick={() => handleDeleteDomain(d)}
-        className="w-full text-left px-4 py-2.5 hover:bg-red-50 text-red-600 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+        className="w-full text-left px-4 py-2.5 hover:bg-red-50 disabled:opacity-50 text-red-600 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
       >
-        <Trash2 className="w-3.5 h-3.5" />
-        <span>Remove Domain</span>
+        {deletingId === d.id ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <Trash2 className="w-3.5 h-3.5" />
+        )}
+        <span>{deletingId === d.id ? 'Removing & Cleaning DNS...' : 'Remove Domain'}</span>
       </button>
     </>
   );
@@ -377,6 +415,14 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
                         >
                           Set Nameservers
                         </button>
+                      )}
+                      {d.vercelProjectName && (
+                        <>
+                          <span>·</span>
+                          <span className="text-indigo-700 font-semibold">
+                            Vercel: {d.vercelProjectName}{d.vercelVerified ? ' ✓' : ''}
+                          </span>
+                        </>
                       )}
                     </div>
                   </div>

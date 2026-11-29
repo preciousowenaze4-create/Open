@@ -1192,4 +1192,376 @@ export async function checkDomainSslRealTime(domain: string): Promise<SslCheckRe
   return await fetchJson(`/api/domains/ssl-check?domain=${encodeURIComponent(domain)}`);
 }
 
+export async function deprovisionLiveDomainRealTime(payload: {
+  domain: string;
+  desecToken?: string;
+  dynv6Token?: string;
+}): Promise<{ deprovisioned: boolean; provider?: string; message?: string }> {
+  return await fetchJson('/api/domains/deprovision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface VercelProjectSummary {
+  id: string;
+  name: string;
+  framework?: string;
+  targets?: string[];
+}
+
+export interface VercelConnectResult {
+  success: boolean;
+  domain: string;
+  verified: boolean;
+  verification?: { type: string; domain: string; value: string }[];
+  dnsSynced: boolean;
+  dnsRecordsApplied: { type: string; host: string; value: string }[];
+  projectId: string;
+}
+
+export async function getVercelProjectsRealTime(vercelToken?: string): Promise<{
+  verified: boolean;
+  projects: VercelProjectSummary[];
+}> {
+  return await fetchJson('/api/vercel/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vercelToken: vercelToken || '' }),
+  });
+}
+
+export async function connectVercelDomainRealTime(payload: {
+  domain: string;
+  projectId: string;
+  vercelToken?: string;
+  desecToken?: string;
+  dynv6Token?: string;
+  cloudflareToken?: string;
+  cloudflareZoneId?: string;
+}): Promise<VercelConnectResult> {
+  return await fetchJson('/api/vercel/connect-domain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function buildWebsiteRealTime(payload: {
+  domain: string;
+  businessName: string;
+  description: string;
+  ownerName: string;
+}): Promise<{
+  success: boolean;
+  siteUrl: string;
+  domain: string;
+  title: string;
+  description: string;
+  htmlContent: string;
+}> {
+  return await fetchJson('/api/sites/build', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function savePublishedSiteToSupabase(
+  supabase: any,
+  params: {
+    userId: string;
+    domainId: string;
+    domain: string;
+    title: string;
+    description: string;
+    htmlContent: string;
+    siteUrl: string;
+  }
+): Promise<{
+  domainRow: any | null;
+  siteRow: any | null;
+  needsSqlMigration: boolean;
+}> {
+  const { data: domainRow, error: domErr } = await supabase
+    .from('domains')
+    .update({ site_url: params.siteUrl })
+    .eq('id', params.domainId)
+    .select('*')
+    .single();
+  if (domErr) throw domErr;
+
+  let siteRow: any | null = null;
+  let needsSqlMigration = false;
+  try {
+    const { data, error: siteErr } = await supabase
+      .from('published_sites')
+      .upsert(
+        {
+          domain: params.domain.toLowerCase().trim(),
+          user_id: params.userId,
+          domain_id: params.domainId,
+          title: params.title,
+          description: params.description,
+          html_content: params.htmlContent,
+        },
+        { onConflict: 'domain' }
+      )
+      .select('*')
+      .single();
+
+    if (siteErr) {
+      const code = String((siteErr as any).code || '');
+      const msg = String(siteErr.message || '').toLowerCase();
+      if (
+        code === '42P01' ||
+        code === 'PGRST205' ||
+        msg.includes('published_sites') ||
+        msg.includes('does not exist')
+      ) {
+        needsSqlMigration = true;
+      } else {
+        throw siteErr;
+      }
+    } else {
+      siteRow = data;
+    }
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('published_sites') || msg.includes('does not exist')) {
+      needsSqlMigration = true;
+    } else {
+      throw err;
+    }
+  }
+
+  return { domainRow, siteRow, needsSqlMigration };
+}
+
+export async function deletePublishedSiteFromSupabase(
+  supabase: any,
+  userId: string,
+  domain: string
+): Promise<void> {
+  try {
+    await supabase
+      .from('published_sites')
+      .delete()
+      .eq('user_id', userId)
+      .eq('domain', domain.toLowerCase().trim());
+  } catch {
+    // Safe ignore if table not yet migrated
+  }
+}
+
+export async function updateDomainVercelSafe(
+  supabase: any,
+  domainId: string,
+  fields: {
+    vercelProjectId: string;
+    vercelProjectName: string;
+    vercelVerified: boolean;
+  }
+): Promise<{ domainRow: any | null; needsSqlMigration: boolean }> {
+  const { data, error } = await supabase
+    .from('domains')
+    .update({
+      vercel_project_id: fields.vercelProjectId,
+      vercel_project_name: fields.vercelProjectName,
+      vercel_verified: fields.vercelVerified,
+    })
+    .eq('id', domainId)
+    .select('*')
+    .single();
+
+  if (!error) {
+    return { domainRow: data, needsSqlMigration: false };
+  }
+
+  const msg = String(error.message || '').toLowerCase();
+  const code = String((error as any).code || '');
+  if (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('vercel_project') ||
+    msg.includes('column')
+  ) {
+    const { data: fallbackRow } = await supabase
+      .from('domains')
+      .select('*')
+      .eq('id', domainId)
+      .single();
+    return { domainRow: fallbackRow || null, needsSqlMigration: true };
+  }
+
+  throw error;
+}
+
+export interface ExtensionRegistrationGuide {
+  registryName: string;
+  portalUrl: string;
+  portalLabel: string;
+  kind: 'instant' | 'free_registry' | 'icann_registrar';
+  summary: string;
+  steps: string[];
+}
+
+export function getExtensionRegistrationGuide(
+  tld: string,
+  domain: string
+): ExtensionRegistrationGuide {
+  const cleanTld = (tld || '').toLowerCase().trim();
+  const cleanDom = cleanDomainHost(domain);
+
+  if (isDynv6DomainClient(cleanDom)) {
+    return {
+      registryName: 'Dynv6 Global DNS Registry',
+      portalUrl: 'https://dynv6.com/zones',
+      portalLabel: 'Open Dynv6 Zones',
+      kind: 'instant',
+      summary: `${cleanDom} is provisioned directly via Dynv6 API (${cleanTld}) with instant global DNS.`,
+      steps: [
+        'Use DNS Records below or Connect to Vercel to publish live A/CNAME/TXT records immediately.',
+        'Delegated automatically on ns1.dynv6.com and ns2.dynv6.com.',
+      ],
+    };
+  }
+
+  if (isDesecDomainClient(cleanDom)) {
+    return {
+      registryName: 'deSEC Global DNS Registry',
+      portalUrl: 'https://desec.io/domains',
+      portalLabel: 'Open deSEC Portal',
+      kind: 'instant',
+      summary: `${cleanDom} is provisioned directly via deSEC API (.dedyn.io) with instant global DNSSEC.`,
+      steps: [
+        'Use DNS Records below or Connect to Vercel to publish live A/CNAME/TXT records immediately.',
+        'Delegated automatically on ns1.desec.io and ns2.desec.org.',
+      ],
+    };
+  }
+
+  if (['.qzz.io', '.dpdns.org', '.us.kg', '.xx.kg'].includes(cleanTld)) {
+    return {
+      registryName: 'DigitalPlat Domain Registry',
+      portalUrl: 'https://dash.domain.digitalplat.org/',
+      portalLabel: 'Register at DigitalPlat',
+      kind: 'free_registry',
+      summary: `${cleanTld} is a free DigitalPlat public suffix that supports Cloudflare & Vercel custom nameservers.`,
+      steps: [
+        `Open DigitalPlat and claim "${cleanDom}" for free.`,
+        'Set your Cloudflare or Vercel nameservers in the DigitalPlat dashboard (or connect Cloudflare first to get your 2 nameservers).',
+        'Come back here and click "Auto-Fetch Live NS" to confirm propagation.',
+      ],
+    };
+  }
+
+  if (cleanTld === '.eu.org') {
+    return {
+      registryName: 'EU.org Free Domain Registry',
+      portalUrl: 'https://nic.eu.org/arf/',
+      portalLabel: 'Open EU.org NIC',
+      kind: 'free_registry',
+      summary: `${cleanTld} delegates free domains using your authoritative nameservers.`,
+      steps: [
+        `Prepare your DNS zone first (Cloudflare, Hurricane Electric, or Vercel DNS) for "${cleanDom}".`,
+        'Submit your nameservers on nic.eu.org/arf/ and paste them below.',
+        'Click "Auto-Fetch Live NS" once EU.org approves delegation.',
+      ],
+    };
+  }
+
+  if (cleanTld === '.is-a.dev') {
+    return {
+      registryName: 'is-a.dev GitHub Registry',
+      portalUrl: 'https://is-a.dev/',
+      portalLabel: 'Open is-a.dev Registry',
+      kind: 'free_registry',
+      summary: '.is-a.dev assigns free developer subdomains via a JSON pull request.',
+      steps: [
+        `Fork the is-a.dev repository and add "${cleanDom.replace(/\.is-a\.dev$/, '')}.json" with your A/CNAME/NS records.`,
+        'Once merged, click "Auto-Fetch Live NS" or inspect propagation in Manage DNS.',
+      ],
+    };
+  }
+
+  if (cleanTld === '.pp.ua') {
+    return {
+      registryName: 'PP.UA Free Subdomain Registry',
+      portalUrl: 'https://pp.ua/',
+      portalLabel: 'Open PP.UA Registry',
+      kind: 'free_registry',
+      summary: '.pp.ua provides free annual subdomains activated with an ICANN-compliant registrar.',
+      steps: [
+        `Claim "${cleanDom}" via a supported .pp.ua registrar and verify activation.`,
+        'Point nameservers to Cloudflare or your host and click "Auto-Fetch Live NS" below.',
+      ],
+    };
+  }
+
+  if (['.uk.to', '.us.to', '.fr.to', '.uk.ms', '.de.cool', '.ch.tc'].includes(cleanTld)) {
+    return {
+      registryName: 'FreeDNS Open Subdomain Registry',
+      portalUrl: 'https://freedns.afraid.org/subdomain/',
+      portalLabel: 'Open FreeDNS Registry',
+      kind: 'free_registry',
+      summary: `${cleanTld} is a free community DNS suffix managed through FreeDNS.`,
+      steps: [
+        `Claim "${cleanDom}" in FreeDNS and add your A or CNAME target (e.g. 216.198.79.1 or cname.vercel-dns.com).`,
+        'Return here and click "Auto-Fetch Live NS" to sync live status.',
+      ],
+    };
+  }
+
+  if (cleanTld === '.ng' || cleanTld.endsWith('.ng')) {
+    return {
+      registryName: 'NiRA Accredited .ng Registrar',
+      portalUrl: 'https://register.ng/',
+      portalLabel: 'Browse .ng Registrars',
+      kind: 'icann_registrar',
+      summary: `${cleanTld} domains require official registration with a NiRA-accredited .ng registrar before global DNS resolves.`,
+      steps: [
+        `Register "${cleanDom}" through any NiRA-accredited registrar.`,
+        'Set custom nameservers (Cloudflare or Vercel DNS) in your registrar dashboard.',
+        'Paste those nameservers below or click "Auto-Fetch Live NS" once active.',
+      ],
+    };
+  }
+
+  if (cleanTld.endsWith('.pages.dev') || cleanTld.endsWith('.workers.dev') || cleanTld.endsWith('.vercel.app') || cleanTld.endsWith('.github.io') || cleanTld.endsWith('.netlify.app')) {
+    return {
+      registryName: 'Platform Hosting Subdomain',
+      portalUrl: cleanTld.includes('vercel')
+        ? 'https://vercel.com/dashboard'
+        : cleanTld.includes('github')
+          ? 'https://pages.github.com/'
+          : cleanTld.includes('netlify')
+            ? 'https://app.netlify.com/'
+            : 'https://dash.cloudflare.com/',
+      portalLabel: 'Open Platform Dashboard',
+      kind: 'free_registry',
+      summary: `${cleanDom} is hosted directly by the edge platform owning ${cleanTld}.`,
+      steps: [
+        `Deploy or assign "${cleanDom}" inside your platform project settings.`,
+        'Use "Auto-Fetch Live NS" or "Manage DNS" to inspect live A/CNAME propagation.',
+      ],
+    };
+  }
+
+  return {
+    registryName: 'Official ICANN Domain Registrar',
+    portalUrl: 'https://www.cloudflare.com/products/registrar/',
+    portalLabel: 'Register at Registrar (Cloudflare / Porkbun / Namecheap)',
+    kind: 'icann_registrar',
+    summary: `${cleanTld} is an official ICANN/IANA top-level domain registered externally at any accredited registrar.`,
+    steps: [
+      `Register "${cleanDom}" at Cloudflare Registrar, Porkbun, Namecheap, or your preferred registrar.`,
+      'Point its nameservers to Cloudflare or Vercel DNS in your registrar control panel.',
+      'Paste those nameservers below or click "Auto-Fetch Live NS" to manage records and SSL here.',
+    ],
+  };
+}
+
+
 

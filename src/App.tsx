@@ -7,13 +7,19 @@ import {
   mapDomainRow,
   mapOrderRow,
   mapProfileRow,
+  mapPublishedSiteRow,
   mapTicketRow,
 } from './supabase';
-import { fetchJson, provisionLiveDomainRealTime } from './utils/api';
+import {
+  buildWebsiteRealTime,
+  provisionLiveDomainRealTime,
+  savePublishedSiteToSupabase,
+} from './utils/api';
 import {
   DomainRecord,
   DomainSearchResult,
   PortalSection,
+  PublishedSiteRecord,
   ShopOrder,
   SupportTicket,
   UserProfile,
@@ -43,8 +49,29 @@ import {
   SupportTicketsView,
   AffiliatesView,
   BillingView,
+  ServicesView,
 } from './components/PortalSections';
 import { CheckCircle2, ExternalLink, X } from 'lucide-react';
+
+const PERSISTABLE_SECTIONS: Set<PortalSection> = new Set([
+  'dashboard',
+  'my_domains',
+  'register_domain',
+  'manage_domain',
+  'manage_nameservers',
+  'registrar_lock',
+  'domain_addons',
+  'edit_contact',
+  'private_nameservers',
+  'epp_code',
+  'manage_dns',
+  'renewals',
+  'services',
+  'billing',
+  'support',
+  'affiliates',
+  'store',
+]);
 
 function PortalAppContent() {
   const [supabaseReady, setSupabaseReady] = useState(isSupabaseConfigured());
@@ -56,12 +83,15 @@ function PortalAppContent() {
   const [domains, setDomains] = useState<DomainRecord[]>([]);
   const [orders, setOrders] = useState<ShopOrder[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [publishedSites, setPublishedSites] = useState<PublishedSiteRecord[]>([]);
 
   const [activeSection, setActiveSection] = useState<PortalSection>('dashboard');
   const [activeDomainId, setActiveDomainId] = useState<string>('');
   const [sessionTokensByDomain, setSessionTokensByDomain] = useState<Record<string, string>>({});
   const [desecToken, setDesecToken] = useState('');
   const [dynv6Token, setDynv6Token] = useState('');
+  const [vercelToken, setVercelToken] = useState('');
+  const [hydratedUserId, setHydratedUserId] = useState<string>('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [cloudflareModalDomain, setCloudflareModalDomain] = useState<DomainRecord | null | undefined>(
     undefined
@@ -74,11 +104,16 @@ function PortalAppContent() {
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const [profileRes, domainsRes, ordersRes, ticketsRes] = await Promise.all([
+    const [profileRes, domainsRes, ordersRes, ticketsRes, sitesRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
       supabase.from('domains').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
       supabase.from('orders').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
       supabase.from('tickets').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+      supabase
+        .from('published_sites')
+        .select('*')
+        .eq('user_id', userId)
+        .order('updated_at', { ascending: false }),
     ]);
 
     if (profileRes.data) {
@@ -91,6 +126,9 @@ function PortalAppContent() {
     if (domainsRes.data) setDomains(domainsRes.data.map(mapDomainRow));
     if (ordersRes.data) setOrders(ordersRes.data.map(mapOrderRow));
     if (ticketsRes.data) setTickets(ticketsRes.data.map(mapTicketRow));
+    if (!sitesRes.error && sitesRes.data) {
+      setPublishedSites(sitesRes.data.map(mapPublishedSiteRow));
+    }
   }, []);
 
   // Initialize Supabase (build-time or runtime public config) and listen for Auth state
@@ -132,9 +170,12 @@ function PortalAppContent() {
           setDomains([]);
           setOrders([]);
           setTickets([]);
+          setPublishedSites([]);
           setSessionTokensByDomain({});
           setDesecToken('');
           setDynv6Token('');
+          setVercelToken('');
+          setHydratedUserId('');
         } else {
           loadUserWorkspace(nextUser.id);
         }
@@ -149,6 +190,74 @@ function PortalAppContent() {
       subscription?.unsubscribe();
     };
   }, [loadUserWorkspace]);
+
+  // Restore saved workspace view & session tokens when signed in
+  useEffect(() => {
+    const uid = supabaseUser?.id || '';
+    if (!uid) return;
+
+    try {
+      const savedView = localStorage.getItem(`openhost_state_${uid}`);
+      if (savedView) {
+        const parsed = JSON.parse(savedView);
+        if (parsed?.activeSection && PERSISTABLE_SECTIONS.has(parsed.activeSection)) {
+          setActiveSection(parsed.activeSection);
+        }
+        if (typeof parsed?.activeDomainId === 'string') {
+          setActiveDomainId(parsed.activeDomainId);
+        }
+      }
+    } catch {
+      // ignore invalid storage
+    }
+
+    try {
+      const savedTokens = sessionStorage.getItem(`openhost_tokens_${uid}`);
+      if (savedTokens) {
+        const parsed = JSON.parse(savedTokens);
+        if (parsed?.sessionTokensByDomain && typeof parsed.sessionTokensByDomain === 'object') {
+          setSessionTokensByDomain(parsed.sessionTokensByDomain);
+        }
+        if (typeof parsed?.desecToken === 'string') setDesecToken(parsed.desecToken);
+        if (typeof parsed?.dynv6Token === 'string') setDynv6Token(parsed.dynv6Token);
+        if (typeof parsed?.vercelToken === 'string') setVercelToken(parsed.vercelToken);
+      }
+    } catch {
+      // ignore invalid session storage
+    }
+
+    setHydratedUserId(uid);
+  }, [supabaseUser?.id]);
+
+  // Save workspace view to localStorage & provider tokens to sessionStorage
+  useEffect(() => {
+    if (!hydratedUserId) return;
+    try {
+      localStorage.setItem(
+        `openhost_state_${hydratedUserId}`,
+        JSON.stringify({ activeSection, activeDomainId })
+      );
+    } catch {
+      // ignore quota error
+    }
+  }, [hydratedUserId, activeSection, activeDomainId]);
+
+  useEffect(() => {
+    if (!hydratedUserId) return;
+    try {
+      sessionStorage.setItem(
+        `openhost_tokens_${hydratedUserId}`,
+        JSON.stringify({
+          sessionTokensByDomain,
+          desecToken,
+          dynv6Token,
+          vercelToken,
+        })
+      );
+    } catch {
+      // ignore quota error
+    }
+  }, [hydratedUserId, sessionTokensByDomain, desecToken, dynv6Token, vercelToken]);
 
   // Real-time Postgres change listeners scoped to the signed-in user
   useEffect(() => {
@@ -178,6 +287,11 @@ function PortalAppContent() {
         { event: '*', schema: 'public', table: 'tickets', filter: `user_id=eq.${uid}` },
         () => loadUserWorkspace(uid)
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'published_sites', filter: `user_id=eq.${uid}` },
+        () => loadUserWorkspace(uid)
+      )
       .subscribe();
 
     return () => {
@@ -196,8 +310,27 @@ function PortalAppContent() {
     setActiveDomainId((curr) => curr || updated.id);
   };
 
-  const handleDomainDeleted = (domainId: string) => {
+  const handleDomainDeleted = (domainId: string, domainName?: string) => {
     setDomains((prev) => prev.filter((d) => d.id !== domainId));
+    if (domainName) {
+      const low = domainName.toLowerCase();
+      setOrders((prev) => prev.filter((o) => o.domain.toLowerCase() !== low));
+      setPublishedSites((prev) => prev.filter((s) => s.domain.toLowerCase() !== low));
+    }
+    setActiveDomainId((curr) => (curr === domainId ? '' : curr));
+  };
+
+  const handleSitePublished = (site: PublishedSiteRecord) => {
+    setPublishedSites((prev) =>
+      prev.some((s) => s.domain === site.domain)
+        ? prev.map((s) => (s.domain === site.domain ? site : s))
+        : [site, ...prev]
+    );
+  };
+
+  const handleSiteDeleted = (domainName: string) => {
+    const low = domainName.toLowerCase();
+    setPublishedSites((prev) => prev.filter((s) => s.domain.toLowerCase() !== low));
   };
 
   const handleOrderDeleted = (orderId: string) => {
@@ -338,27 +471,26 @@ function PortalAppContent() {
     setToast(`Publishing website for ${domain.domain}...`);
     setToastLink('');
     try {
-      const data = await fetchJson<{ siteUrl: string }>('/api/sites/build', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          domain: domain.domain,
-          businessName: domain.name,
-          description: `Website hosted on ${domain.domain}`,
-          ownerName: profile.displayName,
-        }),
+      const data = await buildWebsiteRealTime({
+        domain: domain.domain,
+        businessName: domain.name,
+        description: `Website hosted on ${domain.domain}`,
+        ownerName: profile.displayName,
       });
 
       const supabase = getSupabaseClient();
       if (supabase) {
-        const { data: updatedRow, error: dbErr } = await supabase
-          .from('domains')
-          .update({ site_url: data.siteUrl })
-          .eq('id', domain.id)
-          .select('*')
-          .single();
-        if (dbErr) throw dbErr;
-        if (updatedRow) handleDomainUpdated(mapDomainRow(updatedRow));
+        const saved = await savePublishedSiteToSupabase(supabase, {
+          userId: profile.uid,
+          domainId: domain.id,
+          domain: domain.domain,
+          title: data.title,
+          description: data.description,
+          htmlContent: data.htmlContent,
+          siteUrl: data.siteUrl,
+        });
+        if (saved.domainRow) handleDomainUpdated(mapDomainRow(saved.domainRow));
+        if (saved.siteRow) handleSitePublished(mapPublishedSiteRow(saved.siteRow));
       }
 
       setToast(`Website published for ${domain.domain}!`);
@@ -467,7 +599,7 @@ function PortalAppContent() {
       )}
 
       <main className="flex-1">
-        {(activeSection === 'dashboard' || activeSection === 'services') && (
+        {activeSection === 'dashboard' && (
           <PortalDashboard
             profile={profile}
             domains={domains}
@@ -476,6 +608,26 @@ function PortalAppContent() {
             onSelectDomainAction={handleSelectDomainAction}
             onOpenCloudflare={(d) => setCloudflareModalDomain(d || activeDomainObj)}
             onDomainUpdated={handleDomainUpdated}
+            onSitePublished={handleSitePublished}
+          />
+        )}
+
+        {activeSection === 'services' && (
+          <ServicesView
+            profile={profile}
+            domains={domains}
+            publishedSites={publishedSites}
+            activeDomain={activeDomainObj}
+            onSelectDomain={(d) => setActiveDomainId(d.id)}
+            onNavigate={handleSelectSection}
+            onDomainUpdated={handleDomainUpdated}
+            onSitePublished={handleSitePublished}
+            onSiteDeleted={handleSiteDeleted}
+            sessionTokensByDomain={sessionTokensByDomain}
+            desecToken={desecToken}
+            dynv6Token={dynv6Token}
+            vercelToken={vercelToken}
+            onSaveVercelToken={setVercelToken}
           />
         )}
 
@@ -492,6 +644,8 @@ function PortalAppContent() {
             onBuildSite={handleBuildSiteQuick}
             onDomainUpdated={handleDomainUpdated}
             onDomainDeleted={handleDomainDeleted}
+            desecToken={desecToken}
+            dynv6Token={dynv6Token}
           />
         )}
 
@@ -512,6 +666,8 @@ function PortalAppContent() {
             onSaveDesecToken={setDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={setDynv6Token}
+            vercelToken={vercelToken}
+            onSaveVercelToken={setVercelToken}
           />
         )}
 

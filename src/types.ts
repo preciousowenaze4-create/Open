@@ -38,6 +38,9 @@ export interface DomainRecord {
   contactPhone?: string;
   contactCountry?: string;
   siteUrl?: string;
+  vercelProjectId?: string;
+  vercelProjectName?: string;
+  vercelVerified?: boolean;
   autoRenew: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -271,5 +274,17 @@ export interface SslCheckResult {
   altnames?: string[];
   error?: string;
   checkedAt: string;
+}
+
+export interface PublishedSiteRecord {
+  domain: string;
+  userId: string;
+  domainId?: string;
+  title: string;
+  description: string;
+  htmlContent: string;
+  visits: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 

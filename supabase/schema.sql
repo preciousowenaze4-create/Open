@@ -257,9 +257,12 @@ alter table public.dns_records add column if not exists resolved_ips text[] not 
 alter table public.dns_records add column if not exists reverse_ptr text;
 alter table public.dns_records add column if not exists last_verified_at timestamptz;
 
--- Safe upgrade for Private Nameservers & EPP Code on domains table
+-- Safe upgrade for Private Nameservers, EPP Code, and Vercel Project Linking on domains table
 alter table public.domains add column if not exists private_nameservers jsonb not null default '[]'::jsonb;
 alter table public.domains add column if not exists epp_code text;
+alter table public.domains add column if not exists vercel_project_id text;
+alter table public.domains add column if not exists vercel_project_name text;
+alter table public.domains add column if not exists vercel_verified boolean not null default false;
 
 -- 6. Collected Global & Free Domain Extensions Registry
 create table if not exists public.domain_extensions (
@@ -270,15 +273,35 @@ create table if not exists public.domain_extensions (
   created_at timestamptz not null default now()
 );
 
+-- 7. Permanently Saved Websites (Hosted on Custom Domains & /site/:domain)
+create table if not exists public.published_sites (
+  domain text primary key check (char_length(domain) between 3 and 253),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  domain_id text references public.domains(id) on delete cascade,
+  title text not null,
+  description text not null default '',
+  html_content text not null,
+  visits integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create index if not exists idx_dns_records_user_domain on public.dns_records(user_id, domain_id);
+create index if not exists idx_published_sites_user_id on public.published_sites(user_id);
 
 drop trigger if exists trg_dns_records_updated_at on public.dns_records;
 create trigger trg_dns_records_updated_at
   before update on public.dns_records
   for each row execute function public.set_updated_at();
 
+drop trigger if exists trg_published_sites_updated_at on public.published_sites;
+create trigger trg_published_sites_updated_at
+  before update on public.published_sites
+  for each row execute function public.set_updated_at();
+
 alter table public.dns_records enable row level security;
 alter table public.domain_extensions enable row level security;
+alter table public.published_sites enable row level security;
 
 drop policy if exists "dns_records_select_own" on public.dns_records;
 create policy "dns_records_select_own"
@@ -317,7 +340,32 @@ create policy "domain_extensions_insert_auth"
   to authenticated
   with check (char_length(tld) between 2 and 64);
 
--- Enable Realtime updates for all 6 tables (safe if re-run)
+drop policy if exists "published_sites_select_public" on public.published_sites;
+create policy "published_sites_select_public"
+  on public.published_sites for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "published_sites_insert_own" on public.published_sites;
+create policy "published_sites_insert_own"
+  on public.published_sites for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "published_sites_update_own" on public.published_sites;
+create policy "published_sites_update_own"
+  on public.published_sites for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "published_sites_delete_own" on public.published_sites;
+create policy "published_sites_delete_own"
+  on public.published_sites for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+-- Enable Realtime updates for all 7 tables (safe if re-run)
 do $$
 begin
   alter publication supabase_realtime add table public.profiles;
@@ -351,5 +399,11 @@ end $$;
 do $$
 begin
   alter publication supabase_realtime add table public.domain_extensions;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.published_sites;
 exception when duplicate_object then null;
 end $$;

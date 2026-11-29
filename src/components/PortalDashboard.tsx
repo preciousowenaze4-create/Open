@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
-import { getSupabaseClient, mapDomainRow } from '../supabase';
-import { fetchJson } from '../utils/api';
-import { DomainRecord, PortalSection, SupportTicket, UserProfile } from '../types';
+import { getSupabaseClient, mapDomainRow, mapPublishedSiteRow } from '../supabase';
+import { buildWebsiteRealTime, savePublishedSiteToSupabase } from '../utils/api';
+import {
+  DomainRecord,
+  PortalSection,
+  PublishedSiteRecord,
+  SupportTicket,
+  UserProfile,
+} from '../types';
 import {
   Server,
   Globe,
@@ -22,6 +28,7 @@ interface PortalDashboardProps {
   onSelectDomainAction: (domain: DomainRecord, section: PortalSection) => void;
   onOpenCloudflare: (domain?: DomainRecord) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
+  onSitePublished?: (site: PublishedSiteRecord) => void;
 }
 
 export const PortalDashboard: React.FC<PortalDashboardProps> = ({
@@ -32,6 +39,7 @@ export const PortalDashboard: React.FC<PortalDashboardProps> = ({
   onSelectDomainAction,
   onOpenCloudflare,
   onDomainUpdated,
+  onSitePublished,
 }) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [selectedDomainId, setSelectedDomainId] = useState(domains[0]?.id || '');
@@ -57,27 +65,28 @@ export const PortalDashboard: React.FC<PortalDashboardProps> = ({
     setBuilding(true);
     setBuildError('');
     try {
-      const data = await fetchJson<{ siteUrl: string }>('/api/sites/build', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          domain: target.domain,
-          businessName: businessName.trim() || target.name,
-          description: description.trim() || 'Modern mobile-ready website with free SSL.',
-          ownerName: profile.displayName,
-        }),
+      const data = await buildWebsiteRealTime({
+        domain: target.domain,
+        businessName: businessName.trim() || target.name,
+        description: description.trim() || 'Modern mobile-ready website with free SSL.',
+        ownerName: profile.displayName,
       });
 
       const supabase = getSupabaseClient();
       if (supabase) {
-        const { data: updatedRow, error: dbErr } = await supabase
-          .from('domains')
-          .update({ site_url: data.siteUrl })
-          .eq('id', target.id)
-          .select('*')
-          .single();
-        if (dbErr) throw dbErr;
-        if (updatedRow) onDomainUpdated(mapDomainRow(updatedRow));
+        const saved = await savePublishedSiteToSupabase(supabase, {
+          userId: profile.uid,
+          domainId: target.id,
+          domain: target.domain,
+          title: data.title,
+          description: data.description,
+          htmlContent: data.htmlContent,
+          siteUrl: data.siteUrl,
+        });
+        if (saved.domainRow) onDomainUpdated(mapDomainRow(saved.domainRow));
+        if (saved.siteRow && onSitePublished) {
+          onSitePublished(mapPublishedSiteRow(saved.siteRow));
+        }
       }
 
       setBuilderOpen(false);

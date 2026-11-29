@@ -1349,6 +1349,48 @@ app.post('/api/domains/provision', async (req, res) => {
   });
 });
 
+app.post('/api/domains/deprovision', async (req, res) => {
+  const { domain, desecToken, dynv6Token } = req.body || {};
+  const cleanDomain = String(domain || '').toLowerCase().trim();
+  if (!cleanDomain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cleanDomain)) {
+    return res.status(400).json({ error: 'Valid domain name is required.' });
+  }
+
+  if (isDesecDomain(cleanDomain)) {
+    const token = String(desecToken || getDesecEnvToken()).trim();
+    if (!token) {
+      return res.json({ deprovisioned: false, provider: 'deSEC', message: 'No deSEC token configured.' });
+    }
+    try {
+      await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/`, token, { method: 'DELETE' });
+      return res.json({ deprovisioned: true, provider: 'deSEC' });
+    } catch (err: any) {
+      return res.json({ deprovisioned: false, provider: 'deSEC', message: err?.message });
+    }
+  }
+
+  if (isDynv6Domain(cleanDomain)) {
+    const token = String(dynv6Token || getDynv6EnvToken()).trim();
+    if (!token) {
+      return res.json({ deprovisioned: false, provider: 'Dynv6', message: 'No Dynv6 token configured.' });
+    }
+    try {
+      const zones = await dynv6Fetch('/zones', token).catch(() => []);
+      const zone = Array.isArray(zones)
+        ? zones.find((z: any) => String(z.name || '').toLowerCase() === cleanDomain)
+        : null;
+      if (zone) {
+        await dynv6Fetch(`/zones/${zone.id}`, token, { method: 'DELETE' });
+      }
+      return res.json({ deprovisioned: true, provider: 'Dynv6' });
+    } catch (err: any) {
+      return res.json({ deprovisioned: false, provider: 'Dynv6', message: err?.message });
+    }
+  }
+
+  return res.json({ deprovisioned: false, provider: 'external' });
+});
+
 app.post('/api/dynv6/dns/upsert', async (req, res) => {
   const { domain, type, host, value, previousValue, priority, dynv6Token } = req.body || {};
   const cleanDomain = String(domain || '').toLowerCase().trim();
@@ -2800,6 +2842,231 @@ app.post('/api/dns/verify-nameservers', async (req, res) => {
   }
 });
 
+async function vercelFetch(endpoint: string, token: string, options: RequestInit = {}) {
+  const resp = await fetch(`https://api.vercel.com${endpoint}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${token.trim()}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  const text = await resp.text();
+  let data: any = null;
+  if (text.trim()) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { message: text };
+    }
+  }
+  if (!resp.ok) {
+    const msg = data?.error?.message || data?.message || `Vercel API error (${resp.status})`;
+    const err: any = new Error(String(msg));
+    err.status = resp.status;
+    err.code = data?.error?.code;
+    throw err;
+  }
+  return data;
+}
+
+app.post('/api/vercel/projects', async (req, res) => {
+  const token = String(req.body?.vercelToken || readEnvSecret('VERCEL_API_TOKEN', 'VERCEL_TOKEN')).trim();
+  if (!token || token.length < 10) {
+    return res.status(400).json({ error: 'Paste your Vercel API Token to load your Vercel projects.' });
+  }
+  try {
+    const data = await vercelFetch('/v9/projects?limit=30', token);
+    const projects = Array.isArray(data?.projects)
+      ? data.projects.map((p: any) => ({
+          id: p.id,
+          name: p.name,
+          framework: p.framework || undefined,
+          targets: p.targets ? Object.keys(p.targets) : [],
+        }))
+      : [];
+    res.json({ verified: true, projects });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Could not verify Vercel API token.' });
+  }
+});
+
+app.post('/api/vercel/connect-domain', async (req, res) => {
+  const {
+    domain,
+    projectId,
+    vercelToken,
+    desecToken,
+    dynv6Token,
+    cloudflareToken,
+    cloudflareZoneId,
+  } = req.body || {};
+
+  const cleanDomain = cleanDomainInput(domain);
+  const vToken = String(vercelToken || readEnvSecret('VERCEL_API_TOKEN', 'VERCEL_TOKEN')).trim();
+
+  if (!cleanDomain) {
+    return res.status(400).json({ error: 'Valid domain name is required.' });
+  }
+  if (!projectId || !vToken) {
+    return res.status(400).json({ error: 'Vercel API Token and Project selection are required.' });
+  }
+
+  try {
+    let domainData: any;
+    try {
+      domainData = await vercelFetch(
+        `/v10/projects/${encodeURIComponent(String(projectId))}/domains`,
+        vToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: cleanDomain }),
+        }
+      );
+    } catch (addErr: any) {
+      if (addErr?.status === 409 || String(addErr?.message || '').toLowerCase().includes('already')) {
+        domainData = await vercelFetch(
+          `/v9/projects/${encodeURIComponent(String(projectId))}/domains/${encodeURIComponent(cleanDomain)}`,
+          vToken
+        );
+      } else {
+        throw addErr;
+      }
+    }
+
+    const verification: { type: string; domain: string; value: string }[] = Array.isArray(
+      domainData?.verification
+    )
+      ? domainData.verification
+      : [];
+
+    const recordsToApply: { type: string; host: string; value: string }[] = [
+      { type: 'A', host: '@', value: '216.198.79.1' },
+      { type: 'CNAME', host: 'www', value: 'cname.vercel-dns.com' },
+    ];
+
+    for (const v of verification) {
+      if (v.type && v.domain && v.value) {
+        const vDomainLow = String(v.domain).toLowerCase().replace(/\.$/, '');
+        const hostLabel =
+          vDomainLow === cleanDomain
+            ? '@'
+            : vDomainLow.endsWith(`.${cleanDomain}`)
+              ? vDomainLow.slice(0, vDomainLow.length - cleanDomain.length - 1)
+              : vDomainLow;
+        recordsToApply.push({
+          type: String(v.type).toUpperCase(),
+          host: hostLabel || '@',
+          value: String(v.value),
+        });
+      }
+    }
+
+    let dnsSynced = false;
+    const effDynv6 = String(dynv6Token || getDynv6EnvToken()).trim();
+    const effDesec = String(desecToken || getDesecEnvToken()).trim();
+
+    if (isDynv6Domain(cleanDomain) && effDynv6) {
+      const zones = await dynv6Fetch('/zones', effDynv6).catch(() => []);
+      let zone = Array.isArray(zones)
+        ? zones.find((z: any) => String(z.name || '').toLowerCase() === cleanDomain)
+        : null;
+      if (!zone) {
+        zone = await dynv6Fetch('/zones', effDynv6, {
+          method: 'POST',
+          body: JSON.stringify({ name: cleanDomain }),
+        });
+      }
+      if (zone) {
+        await dynv6Fetch(`/zones/${zone.id}`, effDynv6, {
+          method: 'PATCH',
+          body: JSON.stringify({ ipv4address: '216.198.79.1' }),
+        });
+        const existingRecs = await dynv6Fetch(`/zones/${zone.id}/records`, effDynv6).catch(() => []);
+        for (const rec of recordsToApply) {
+          if (rec.host === '@' && rec.type === 'A') continue;
+          const sub = rec.host === '@' ? '' : rec.host;
+          const already = Array.isArray(existingRecs)
+            ? existingRecs.find(
+                (r: any) =>
+                  String(r.type || '').toUpperCase() === rec.type &&
+                  String(r.name || '').toLowerCase() === sub &&
+                  String(r.data || '').trim().toLowerCase() === rec.value.toLowerCase()
+              )
+            : null;
+          if (!already) {
+            await dynv6Fetch(`/zones/${zone.id}/records`, effDynv6, {
+              method: 'POST',
+              body: JSON.stringify({ name: sub, type: rec.type, data: rec.value }),
+            }).catch(() => {});
+          }
+        }
+        dnsSynced = true;
+      }
+    } else if (isDesecDomain(cleanDomain) && effDesec) {
+      const existingDom = await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/`, effDesec).catch(
+        () => null
+      );
+      if (!existingDom) {
+        await desecFetch('/domains/', effDesec, {
+          method: 'POST',
+          body: JSON.stringify({ name: cleanDomain }),
+        });
+      }
+      const rrPayload = recordsToApply.map((rec) => ({
+        subname: rec.host === '@' ? '' : rec.host,
+        type: rec.type,
+        ttl: 3600,
+        records: [formatDesecRecordValue(rec.type, rec.value)],
+      }));
+      await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/rrsets/`, effDesec, {
+        method: 'PUT',
+        body: JSON.stringify(rrPayload),
+      });
+      dnsSynced = true;
+    } else if (cloudflareToken && cloudflareZoneId) {
+      for (const rec of recordsToApply) {
+        await cloudflareFetch(`/zones/${encodeURIComponent(String(cloudflareZoneId))}/dns_records`, String(cloudflareToken), {
+          method: 'POST',
+          body: JSON.stringify({
+            type: rec.type,
+            name: rec.host === '@' ? cleanDomain : `${rec.host}.${cleanDomain}`,
+            content: rec.value,
+            ttl: 1,
+            proxied: false,
+          }),
+        }).catch(() => {});
+      }
+      dnsSynced = true;
+    }
+
+    let verified = Boolean(domainData?.verified);
+    if (!verified) {
+      const verifyResp = await vercelFetch(
+        `/v9/projects/${encodeURIComponent(String(projectId))}/domains/${encodeURIComponent(cleanDomain)}/verify`,
+        vToken,
+        { method: 'POST' }
+      ).catch(() => null);
+      if (verifyResp && typeof verifyResp.verified === 'boolean') {
+        verified = verifyResp.verified;
+      }
+    }
+
+    res.json({
+      success: true,
+      domain: cleanDomain,
+      verified,
+      verification,
+      dnsSynced,
+      dnsRecordsApplied: recordsToApply,
+      projectId,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Could not link domain to Vercel project.' });
+  }
+});
+
 app.post('/api/sites/build', async (req, res) => {
   const { domain, businessName, description, ownerName } = req.body || {};
   if (!domain || typeof domain !== 'string') {
@@ -2836,6 +3103,11 @@ Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>
     }
   }
 
+  const cleanTitle = String(businessName || cleanDomain).trim();
+  const cleanDescription = String(
+    description || 'Live open-world website hosted free with SSL and global edge readiness.'
+  ).trim();
+
   if (!htmlContent) {
     const escHtml = (val: string) =>
       val
@@ -2844,11 +3116,9 @@ Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-    const safeTitle = escHtml(String(businessName || cleanDomain));
+    const safeTitle = escHtml(cleanTitle);
     const safeDomain = escHtml(cleanDomain);
-    const safeDesc = escHtml(
-      String(description || 'Live open-world website hosted free with SSL and global edge readiness.')
-    );
+    const safeDesc = escHtml(cleanDescription);
     htmlContent = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2875,7 +3145,7 @@ Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>
 
   publishedSites[cleanDomain] = {
     domain: cleanDomain,
-    title: businessName || cleanDomain,
+    title: cleanTitle,
     htmlContent,
     updatedAt: new Date().toISOString(),
     visits: publishedSites[cleanDomain]?.visits || 0,
@@ -2886,10 +3156,13 @@ Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>
     success: true,
     siteUrl: `/site/${cleanDomain}`,
     domain: cleanDomain,
+    title: cleanTitle,
+    description: cleanDescription,
+    htmlContent,
   });
 });
 
-app.get('/api/public-config', (_req, res) => {
+function getSupabasePublicConfig() {
   const rawUrl = (
     process.env.VITE_SUPABASE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -2924,12 +3197,55 @@ app.get('/api/public-config', (_req, res) => {
     .trim()
     .replace(/^["']+|["']+$/g, '')
     .trim();
-  res.json({ supabaseUrl, supabaseAnonKey });
+  return { supabaseUrl, supabaseAnonKey };
+}
+
+async function fetchPublishedSitePermanent(domainName: string): Promise<PublishedSite | null> {
+  if (publishedSites[domainName]) {
+    return publishedSites[domainName];
+  }
+  const { supabaseUrl, supabaseAnonKey } = getSupabasePublicConfig();
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+
+  try {
+    const resp = await fetch(
+      `${supabaseUrl}/rest/v1/published_sites?domain=eq.${encodeURIComponent(domainName)}&select=domain,title,html_content,visits,updated_at&limit=1`,
+      {
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${supabaseAnonKey}`,
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!resp.ok) return null;
+    const rows = (await resp.json()) as any[];
+    if (Array.isArray(rows) && rows[0]?.html_content) {
+      const site: PublishedSite = {
+        domain: String(rows[0].domain || domainName).toLowerCase(),
+        title: String(rows[0].title || domainName),
+        htmlContent: String(rows[0].html_content),
+        updatedAt: String(rows[0].updated_at || new Date().toISOString()),
+        visits: typeof rows[0].visits === 'number' ? rows[0].visits : 0,
+      };
+      publishedSites[domainName] = site;
+      return site;
+    }
+  } catch {
+    // Ignore fallback errors
+  }
+  return null;
+}
+
+app.get('/api/public-config', (_req, res) => {
+  res.json(getSupabasePublicConfig());
 });
 
-const handleServeSite = (req: express.Request, res: express.Response) => {
+const handleServeSite = async (req: express.Request, res: express.Response) => {
   const domainName = (req.params.domain || '').toLowerCase().trim();
-  const site = publishedSites[domainName];
+  const site =
+    (await fetchPublishedSitePermanent(domainName)) ||
+    (domainName.startsWith('www.') ? await fetchPublishedSitePermanent(domainName.slice(4)) : null);
   if (!site) {
     return res
       .status(404)
@@ -2940,8 +3256,30 @@ const handleServeSite = (req: express.Request, res: express.Response) => {
   site.visits += 1;
   savePublishedSites(publishedSites);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(site.htmlContent);
+  return res.send(site.htmlContent);
 };
+
+// Custom domain routing: when a custom domain points directly at this server via Host header, serve its built site
+app.get('/', async (req, res, next) => {
+  const hostHeader = String(req.headers.host || '').split(':')[0].toLowerCase().trim();
+  if (
+    !hostHeader ||
+    hostHeader === 'localhost' ||
+    hostHeader === '127.0.0.1' ||
+    hostHeader.endsWith('.vercel.app') ||
+    hostHeader.endsWith('.run.app')
+  ) {
+    return next();
+  }
+  const site =
+    (await fetchPublishedSitePermanent(hostHeader)) ||
+    (hostHeader.startsWith('www.') ? await fetchPublishedSitePermanent(hostHeader.slice(4)) : null);
+  if (site) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(site.htmlContent);
+  }
+  return next();
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({

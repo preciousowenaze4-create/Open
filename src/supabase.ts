@@ -1,5 +1,12 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { DnsRecordItem, DomainRecord, ShopOrder, SupportTicket, UserProfile } from './types';
+import {
+  DnsRecordItem,
+  DomainRecord,
+  PublishedSiteRecord,
+  ShopOrder,
+  SupportTicket,
+  UserProfile,
+} from './types';
 
 declare const __SUPABASE_URL__: string | undefined;
 declare const __SUPABASE_ANON_KEY__: string | undefined;
@@ -122,6 +129,9 @@ export function mapDomainRow(row: any): DomainRecord {
     contactPhone: row.contact_phone || undefined,
     contactCountry: row.contact_country || undefined,
     siteUrl: row.site_url || undefined,
+    vercelProjectId: row.vercel_project_id || undefined,
+    vercelProjectName: row.vercel_project_name || undefined,
+    vercelVerified: Boolean(row.vercel_verified),
     autoRenew: row.auto_renew ?? true,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -171,6 +181,20 @@ export function mapDnsRecordRow(row: any): DnsRecordItem {
     resolvedIps: Array.isArray(row.resolved_ips) ? row.resolved_ips : [],
     reversePtr: row.reverse_ptr || undefined,
     lastVerifiedAt: row.last_verified_at || undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function mapPublishedSiteRow(row: any): PublishedSiteRecord {
+  return {
+    domain: row.domain,
+    userId: row.user_id,
+    domainId: row.domain_id || undefined,
+    title: row.title || row.domain,
+    description: row.description || '',
+    htmlContent: row.html_content || '',
+    visits: typeof row.visits === 'number' ? row.visits : 0,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

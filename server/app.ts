@@ -86,16 +86,38 @@ const CURATED_FREE_OPEN_DOMAINS: { tld: string; providerLabel: string }[] = [
   { tld: '.dns.navy', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
   { tld: '.v6.navy', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
   { tld: '.dedyn.io', providerLabel: 'deSEC Live Global DNS ($0 · Instant Live)' },
+  { tld: '.qzz.io', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.dpdns.org', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.us.kg', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.xx.kg', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.myaddr.io', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.eu.org', providerLabel: 'EU.org Free Domain Registry ($0)' },
+  { tld: '.pp.ua', providerLabel: 'PP.UA Free Domain Registry ($0)' },
+  { tld: '.is-a.dev', providerLabel: 'is-a.dev Developer Registry ($0)' },
+  { tld: '.js.org', providerLabel: 'JS.org Open Registry ($0)' },
+  { tld: '.uk.to', providerLabel: 'FreeDNS Open Registry ($0)' },
+  { tld: '.us.to', providerLabel: 'FreeDNS Open Registry ($0)' },
+  { tld: '.fr.to', providerLabel: 'FreeDNS Open Registry ($0)' },
+  { tld: '.uk.ms', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.de.cool', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.ch.tc', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.cloudns.ph', providerLabel: 'ClouDNS Free Subdomain ($0)' },
+  { tld: '.cloudns.nz', providerLabel: 'ClouDNS Free Subdomain ($0)' },
+  { tld: '.serv00.net', providerLabel: 'Serv00 Free Web Registry ($0)' },
+  { tld: '.pages.dev', providerLabel: 'Cloudflare Pages Host ($0)' },
+  { tld: '.workers.dev', providerLabel: 'Cloudflare Workers Host ($0)' },
+  { tld: '.github.io', providerLabel: 'GitHub Pages Host ($0)' },
+  { tld: '.vercel.app', providerLabel: 'Vercel Edge Host ($0)' },
+  { tld: '.netlify.app', providerLabel: 'Netlify Edge Host ($0)' },
+  { tld: '.onrender.com', providerLabel: 'Render App Host ($0)' },
+  { tld: '.fly.dev', providerLabel: 'Fly.io Edge Host ($0)' },
+  { tld: '.up.railway.app', providerLabel: 'Railway App Host ($0)' },
 ];
 
 const DESEC_TLDS = new Set(['.dedyn.io']);
 const DYNV6_TLDS = new Set(['.dynv6.net', '.v6.rocks', '.dns.army', '.v6.army', '.dns.navy', '.v6.navy']);
 
-const PRIORITY_GLOBAL_TLDS = [
-  '.com', '.net', '.org', '.io', '.dev', '.app', '.ai', '.co', '.xyz', '.tech',
-  '.site', '.online', '.store', '.cloud', '.me', '.info', '.biz', '.live', '.pro', '.studio',
-  '.design', '.agency', '.digital', '.network', '.link', '.blog', '.shop', '.world', '.space', '.so',
-];
+const PRIORITY_GLOBAL_TLDS: string[] = [];
 
 interface SuffixCatalog {
   freeTargets: { tld: string; isFree: boolean; providerLabel: string }[];
@@ -359,6 +381,55 @@ function isDynv6Domain(domainOrTld: string): boolean {
   return false;
 }
 
+const liveParentCache = new Map<string, { alive: boolean; checkedAt: number }>();
+
+async function isParentSuffixAlive(
+  tld: string,
+  authority?: { name?: string; type?: number }[]
+): Promise<boolean> {
+  if (isDynv6Domain(tld) || isDesecDomain(tld)) return true;
+
+  const suffixHost = tld.replace(/^\./, '').toLowerCase().trim();
+  if (!suffixHost) return false;
+
+  const soaRecords = Array.isArray(authority) ? authority.filter((a) => a.type === 6 && a.name) : [];
+  if (soaRecords.length > 0) {
+    for (const soa of soaRecords) {
+      const authHost = String(soa.name).replace(/\.$/, '').toLowerCase().trim();
+      if (!authHost) continue;
+      if (authHost === suffixHost) return true;
+      const authLabels = authHost.split('.').filter(Boolean);
+      if (authLabels.length >= 2 && suffixHost.endsWith(`.${authHost}`)) {
+        return true;
+      }
+    }
+    // Authority SOA returned only top-level TLD (e.g., "org." or "com.") -> parent domain is not delegated / dead
+    liveParentCache.set(suffixHost, { alive: false, checkedAt: Date.now() });
+    return false;
+  }
+
+  const cached = liveParentCache.get(suffixHost);
+  if (cached && Date.now() - cached.checkedAt < 12 * 60 * 60 * 1000) {
+    return cached.alive;
+  }
+
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 1600);
+    const resp = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(suffixHost)}&type=NS`, {
+      signal: ctl.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return false;
+    const data = (await resp.json()) as { Status: number; Answer?: { type: number; data: string }[] };
+    const alive = data.Status === 0 && Array.isArray(data.Answer) && data.Answer.length > 0;
+    liveParentCache.set(suffixHost, { alive, checkedAt: Date.now() });
+    return alive;
+  } catch {
+    return false;
+  }
+}
+
 async function checkRealDomainAvailability(
   domain: string,
   tld: string,
@@ -381,56 +452,6 @@ async function checkRealDomainAvailability(
         : 'icann_registrar';
 
   try {
-    // Use real Verisign RDAP registration check for .com and .net so parked/held domains aren't falsely marked Available
-    if (tld === '.com' || tld === '.net') {
-      const rdapEndpoint =
-        tld === '.com'
-          ? `https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`
-          : `https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain)}`;
-      const rCtl = new AbortController();
-      const rTimer = setTimeout(() => rCtl.abort(), 2200);
-      const rRes = await fetch(rdapEndpoint, { signal: rCtl.signal }).catch(() => null);
-      clearTimeout(rTimer);
-
-      if (rRes) {
-        lookupSource = 'Verisign RDAP Registry (Live)';
-        if (rRes.status === 200) {
-          available = false;
-          dnsStatus = 'Registered';
-          return {
-            domain,
-            name: domain.slice(0, domain.length - tld.length),
-            tld,
-            available,
-            isFree,
-            registrationType,
-            providerLabel,
-            dnsStatus,
-            nameservers,
-            latencyMs: Date.now() - start,
-            lookupSource,
-          };
-        }
-        if (rRes.status === 404) {
-          available = true;
-          dnsStatus = 'Available · External Registrar';
-          return {
-            domain,
-            name: domain.slice(0, domain.length - tld.length),
-            tld,
-            available,
-            isFree,
-            registrationType,
-            providerLabel,
-            dnsStatus,
-            nameservers,
-            latencyMs: Date.now() - start,
-            lookupSource,
-          };
-        }
-      }
-    }
-
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2200);
     const nsRes = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=NS`, {
@@ -442,6 +463,7 @@ async function checkRealDomainAvailability(
       const nsData = (await nsRes.json()) as {
         Status: number;
         Answer?: { type: number; data: string }[];
+        Authority?: { name?: string; type?: number }[];
       };
 
       if (nsData.Answer && nsData.Answer.length > 0) {
@@ -449,18 +471,22 @@ async function checkRealDomainAvailability(
       }
 
       if (nsData.Status === 3) {
-        available = true;
-        dnsStatus = isDesec
-          ? caps.desecConfigured
-            ? 'Available · 1-Click Live DNS Ready (deSEC)'
-            : 'Available · Free Live DNS via deSEC (.dedyn.io)'
-          : isDynv6
-            ? caps.dynv6Configured
-              ? 'Available · 1-Click Live DNS Ready (No ID)'
-              : 'Available · Free Live DNS via Dynv6 (No ID)'
-            : isFree
-              ? 'Available · Free Public Registry'
-              : 'Unregistered · External Registrar';
+        const parentOk = await isParentSuffixAlive(tld, nsData.Authority);
+        if (parentOk) {
+          available = true;
+          dnsStatus = isDesec
+            ? caps.desecConfigured
+              ? 'Available · 1-Click Live DNS Ready (deSEC)'
+              : 'Available · Free Live DNS via deSEC (.dedyn.io)'
+            : isDynv6
+              ? caps.dynv6Configured
+                ? 'Available · 1-Click Live DNS Ready (No ID)'
+                : 'Available · Free Live DNS via Dynv6 (No ID)'
+              : 'Available · Free Public Registry';
+        } else {
+          available = false;
+          dnsStatus = 'Inactive Registry';
+        }
       } else if (nsData.Status === 0) {
         if (nameservers.length > 0) {
           available = false;
@@ -473,23 +499,31 @@ async function checkRealDomainAvailability(
           });
           clearTimeout(aTimer);
           if (aRes.ok) {
-            const aData = (await aRes.json()) as { Status: number; Answer?: { data: string }[] };
+            const aData = (await aRes.json()) as {
+              Status: number;
+              Answer?: { data: string }[];
+              Authority?: { name?: string; type?: number }[];
+            };
             if (aData.Answer && aData.Answer.length > 0) {
               available = false;
               dnsStatus = 'Active Site Online';
             } else if (aData.Status === 0 || aData.Status === 3) {
-              available = true;
-              dnsStatus = isDesec
-                ? caps.desecConfigured
-                  ? 'Available · 1-Click Live DNS Ready (deSEC)'
-                  : 'Available · Free Live DNS via deSEC (.dedyn.io)'
-                : isDynv6
-                  ? caps.dynv6Configured
-                    ? 'Available · 1-Click Live DNS Ready (No ID)'
-                    : 'Available · Free Live DNS via Dynv6 (No ID)'
-                  : isFree
-                    ? 'Available · Free Public Registry'
-                    : 'Unregistered · External Registrar';
+              const parentOk = await isParentSuffixAlive(tld, aData.Authority || nsData.Authority);
+              if (parentOk) {
+                available = true;
+                dnsStatus = isDesec
+                  ? caps.desecConfigured
+                    ? 'Available · 1-Click Live DNS Ready (deSEC)'
+                    : 'Available · Free Live DNS via deSEC (.dedyn.io)'
+                  : isDynv6
+                    ? caps.dynv6Configured
+                      ? 'Available · 1-Click Live DNS Ready (No ID)'
+                      : 'Available · Free Live DNS via Dynv6 (No ID)'
+                    : 'Available · Free Public Registry';
+              } else {
+                available = false;
+                dnsStatus = 'Inactive Registry';
+              }
             }
           }
         }
@@ -519,80 +553,32 @@ async function checkRealDomainAvailability(
   };
 }
 
-const BRAND_PREFIXES = [
-  'get', 'use', 'try', 'my', 'go', 'hey', 'join', 'meet', 'build', 'run',
-  'open', 'cloud', 'next', 'pro', 'fast', 'live', 'real', 'true', 'super', 'team',
-  'app', 'web', 'hub', 'one', 'top', 'best', 'nova', 'sync', 'blue', 'peak',
-];
+const OPEN_REGISTRIES_SET = new Set([
+  '.qzz.io', '.dpdns.org', '.us.kg', '.xx.kg', '.myaddr.io', '.eu.org', '.pp.ua',
+  '.is-a.dev', '.js.org', '.uk.to', '.us.to', '.fr.to', '.uk.ms', '.de.cool', '.ch.tc',
+  '.cloudns.ph', '.cloudns.nz', '.serv00.net', '.pages.dev', '.workers.dev', '.github.io',
+  '.vercel.app', '.netlify.app', '.onrender.com', '.fly.dev', '.up.railway.app',
+]);
 
-const BRAND_SUFFIXES = [
-  'app', 'hq', 'io', 'dev', 'tech', 'cloud', 'hub', 'lab', 'web', 'pro',
-  'ai', 'go', 'live', 'online', 'site', 'zone', 'core', 'base', 'flow', 'sync',
-  'link', 'now', 'box', 'bit', 'plus', 'next', 'one', 'x', 'studio', 'works',
-  'space', 'world', 'net', 'sys', 'digital', 'stack', 'port', 'api', 'data', 'ops',
-  'pay', 'shop', 'store', 'host', 'grid', 'nest', 'mint', 'spark',
-];
+async function getLiveFreeTargets(domainType: string, filterText: string, explicitExt: string) {
+  const catalog = await getLivePublicSuffixCatalog();
+  let targets = catalog.freeTargets.filter((t) => t.isFree);
 
-function buildEndlessCandidate(
-  cleanName: string,
-  variationIndex: number,
-  targets: { tld: string; isFree: boolean; providerLabel: string }[]
-): { domain: string; tld: string; isFree: boolean; providerLabel: string } {
-  const pool = targets.slice(0, Math.min(24, targets.length));
-  const poolLen = Math.max(1, pool.length);
-  const target = pool[variationIndex % poolLen];
-  const round = Math.floor(variationIndex / poolLen);
-
-  let hostLabel = cleanName;
-  const singleModCount = BRAND_PREFIXES.length + BRAND_SUFFIXES.length;
-  if (round < BRAND_PREFIXES.length) {
-    hostLabel = `${BRAND_PREFIXES[round]}${cleanName}`;
-  } else if (round < singleModCount) {
-    hostLabel = `${cleanName}${BRAND_SUFFIXES[round - BRAND_PREFIXES.length]}`;
-  } else {
-    const comboIdx = round - singleModCount;
-    const pIdx = comboIdx % BRAND_PREFIXES.length;
-    const sIdx = Math.floor(comboIdx / BRAND_PREFIXES.length) % BRAND_SUFFIXES.length;
-    const epoch = Math.floor(comboIdx / (BRAND_PREFIXES.length * BRAND_SUFFIXES.length));
-    hostLabel =
-      epoch === 0
-        ? `${BRAND_PREFIXES[pIdx]}${cleanName}${BRAND_SUFFIXES[sIdx]}`
-        : `${cleanName}-${BRAND_SUFFIXES[sIdx]}${epoch}`;
-  }
-
-  return {
-    domain: `${hostLabel.slice(0, 60)}${target.tld}`,
-    tld: target.tld,
-    isFree: target.isFree,
-    providerLabel: target.providerLabel,
-  };
-}
-
-function getLiveSearchTargets(domainType: string, filterText: string, explicitExt: string) {
-  const caps = getDomainCapabilities();
-  const baseLive = CURATED_FREE_OPEN_DOMAINS.filter((item) => {
-    if (isDesecDomain(item.tld)) {
-      return caps.desecConfigured || domainType === 'desec_live' || filterText.includes('dedyn') || explicitExt === '.dedyn.io';
-    }
-    return true;
-  }).map((item) => ({
-    tld: item.tld,
-    isFree: true,
-    providerLabel: item.providerLabel,
-  }));
-
-  let targets = baseLive;
-  if (domainType === 'dynv6_core') {
-    targets = baseLive.filter((t) => t.tld === '.dynv6.net' || t.tld === '.v6.rocks');
+  if (domainType === 'instant_live') {
+    targets = targets.filter((t) => isDynv6Domain(t.tld) || isDesecDomain(t.tld));
+  } else if (domainType === 'dynv6_core') {
+    targets = targets.filter((t) => isDynv6Domain(t.tld));
   } else if (domainType === 'army_zones') {
-    targets = baseLive.filter((t) => t.tld === '.dns.army' || t.tld === '.v6.army');
+    targets = targets.filter((t) => t.tld === '.dns.army' || t.tld === '.v6.army');
   } else if (domainType === 'navy_zones') {
-    targets = baseLive.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy');
+    targets = targets.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy');
   } else if (domainType === 'desec_live') {
-    targets = baseLive.filter((t) => t.tld === '.dedyn.io');
+    targets = targets.filter((t) => t.tld === '.dedyn.io');
+  } else if (domainType === 'tech_dev') {
+    targets = targets.filter((t) => OPEN_REGISTRIES_SET.has(t.tld));
   }
 
-  if (explicitExt && (isDynv6Domain(explicitExt) || isDesecDomain(explicitExt))) {
+  if (explicitExt) {
     const existingIdx = targets.findIndex((t) => t.tld === explicitExt);
     if (existingIdx > 0) {
       const [found] = targets.splice(existingIdx, 1);
@@ -609,11 +595,9 @@ function getLiveSearchTargets(domainType: string, filterText: string, explicitEx
   return targets;
 }
 
-app.get('/api/domains/tlds/stats', (_req, res) => {
-  const caps = getDomainCapabilities();
-  const liveCount = CURATED_FREE_OPEN_DOMAINS.filter((d) =>
-    isDesecDomain(d.tld) ? caps.desecConfigured : true
-  ).length;
+app.get('/api/domains/tlds/stats', async (_req, res) => {
+  const catalog = await getLivePublicSuffixCatalog();
+  const liveCount = catalog.freeTargets.length;
   res.json({
     freeCount: liveCount,
     ianaTotalCount: liveCount,
@@ -634,7 +618,7 @@ app.get('/api/domains/search', async (req, res) => {
     return res.status(400).json({ error: 'Enter at least 2 alphanumeric characters for your app name.' });
   }
 
-  const mode = (req.query.mode as string) === 'all' ? 'all' : 'free';
+  const mode = 'free';
   const domainType = ((req.query.domainType as string) || '').trim();
   const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
   const limit = Math.min(30, Math.max(10, parseInt((req.query.limit as string) || '24', 10) || 24));
@@ -642,9 +626,9 @@ app.get('/api/domains/search', async (req, res) => {
   const startCursor = Number.isFinite(rawCursor) && rawCursor >= 0 ? rawCursor : (page - 1) * limit;
   const filterText = ((req.query.tldFilter as string) || '').toLowerCase().trim();
 
-  const targets = getLiveSearchTargets(domainType, filterText, explicitExt);
+  const targets = await getLiveFreeTargets(domainType, filterText, explicitExt);
 
-  if (targets.length === 0) {
+  if (targets.length === 0 || startCursor >= targets.length) {
     return res.json({
       query: cleanName,
       mode,
@@ -652,7 +636,7 @@ app.get('/api/domains/search', async (req, res) => {
       cursor: startCursor,
       nextCursor: startCursor,
       limit,
-      totalExtensions: 0,
+      totalExtensions: targets.length,
       hasMore: false,
       results: [],
     });
@@ -663,39 +647,35 @@ app.get('/api/domains/search', async (req, res) => {
   let idx = startCursor;
   let scanned = 0;
   const maxScan = 90;
-  const searchDeadline = Date.now() + 3800;
+  const searchDeadline = Date.now() + 4200;
 
-  while (availableResults.length < limit && scanned < maxScan && Date.now() < searchDeadline) {
+  while (
+    availableResults.length < limit &&
+    idx < totalExactCount &&
+    scanned < maxScan &&
+    Date.now() < searchDeadline
+  ) {
     const remainingNeeded = limit - availableResults.length;
-    const batchSize = Math.min(20, remainingNeeded + 6, maxScan - scanned);
+    const remainingTargets = totalExactCount - idx;
+    const batchSize = Math.min(20, remainingNeeded + 6, remainingTargets, maxScan - scanned);
     if (batchSize <= 0) break;
 
-    const batchCandidates: { domain: string; tld: string; isFree: boolean; providerLabel: string }[] = [];
-    for (let k = 0; k < batchSize; k++) {
-      const curIdx = idx + k;
-      if (curIdx < totalExactCount) {
-        const item = targets[curIdx];
-        batchCandidates.push({
-          domain: `${cleanName}${item.tld}`,
-          tld: item.tld,
-          isFree: item.isFree,
-          providerLabel: item.providerLabel,
-        });
-      } else {
-        batchCandidates.push(buildEndlessCandidate(cleanName, curIdx - totalExactCount, targets));
-      }
-    }
-
+    const batchTargets = targets.slice(idx, idx + batchSize);
     const batchChecks = await Promise.all(
-      batchCandidates.map((item) =>
-        checkRealDomainAvailability(item.domain, item.tld, item.isFree, item.providerLabel)
+      batchTargets.map((item) =>
+        checkRealDomainAvailability(
+          `${cleanName}${item.tld}`,
+          item.tld,
+          true,
+          item.providerLabel
+        )
       )
     );
 
     for (let i = 0; i < batchChecks.length; i++) {
       idx += 1;
       scanned += 1;
-      if (batchChecks[i].available) {
+      if (batchChecks[i].available && batchChecks[i].isFree) {
         availableResults.push(batchChecks[i]);
         if (availableResults.length >= limit) {
           break;
@@ -712,7 +692,7 @@ app.get('/api/domains/search', async (req, res) => {
     nextCursor: idx,
     limit,
     totalExtensions: totalExactCount,
-    hasMore: true,
+    hasMore: idx < totalExactCount,
     results: availableResults,
   });
 });

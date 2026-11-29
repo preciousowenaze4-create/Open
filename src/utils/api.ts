@@ -40,6 +40,32 @@ const CURATED_FREE_OPEN_DOMAINS: { tld: string; providerLabel: string }[] = [
   { tld: '.dns.navy', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
   { tld: '.v6.navy', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
   { tld: '.dedyn.io', providerLabel: 'deSEC Live Global DNS ($0 · Instant Live)' },
+  { tld: '.qzz.io', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.dpdns.org', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.us.kg', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.xx.kg', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
+  { tld: '.myaddr.io', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.eu.org', providerLabel: 'EU.org Free Domain Registry ($0)' },
+  { tld: '.pp.ua', providerLabel: 'PP.UA Free Domain Registry ($0)' },
+  { tld: '.is-a.dev', providerLabel: 'is-a.dev Developer Registry ($0)' },
+  { tld: '.js.org', providerLabel: 'JS.org Open Registry ($0)' },
+  { tld: '.uk.to', providerLabel: 'FreeDNS Open Registry ($0)' },
+  { tld: '.us.to', providerLabel: 'FreeDNS Open Registry ($0)' },
+  { tld: '.fr.to', providerLabel: 'FreeDNS Open Registry ($0)' },
+  { tld: '.uk.ms', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.de.cool', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.ch.tc', providerLabel: 'Open Subdomain Registry ($0)' },
+  { tld: '.cloudns.ph', providerLabel: 'ClouDNS Free Subdomain ($0)' },
+  { tld: '.cloudns.nz', providerLabel: 'ClouDNS Free Subdomain ($0)' },
+  { tld: '.serv00.net', providerLabel: 'Serv00 Free Web Registry ($0)' },
+  { tld: '.pages.dev', providerLabel: 'Cloudflare Pages Host ($0)' },
+  { tld: '.workers.dev', providerLabel: 'Cloudflare Workers Host ($0)' },
+  { tld: '.github.io', providerLabel: 'GitHub Pages Host ($0)' },
+  { tld: '.vercel.app', providerLabel: 'Vercel Edge Host ($0)' },
+  { tld: '.netlify.app', providerLabel: 'Netlify Edge Host ($0)' },
+  { tld: '.onrender.com', providerLabel: 'Render App Host ($0)' },
+  { tld: '.fly.dev', providerLabel: 'Fly.io Edge Host ($0)' },
+  { tld: '.up.railway.app', providerLabel: 'Railway App Host ($0)' },
 ];
 
 export const DESEC_TLDS = ['.dedyn.io'];
@@ -47,19 +73,15 @@ export const DYNV6_TLDS = ['.dynv6.net', '.v6.rocks', '.dns.army', '.v6.army', '
 
 export function isDesecDomainClient(domain: string): boolean {
   const clean = domain.toLowerCase().trim();
-  return DESEC_TLDS.some((t) => clean.endsWith(t));
+  return DESEC_TLDS.some((t) => clean === t || clean.endsWith(t));
 }
 
 export function isDynv6DomainClient(domain: string): boolean {
   const clean = domain.toLowerCase().trim();
-  return DYNV6_TLDS.some((t) => clean.endsWith(t));
+  return DYNV6_TLDS.some((t) => clean === t || clean.endsWith(t));
 }
 
-const PRIORITY_GLOBAL_TLDS = [
-  '.com', '.net', '.org', '.io', '.dev', '.app', '.ai', '.co', '.xyz', '.tech',
-  '.site', '.online', '.store', '.cloud', '.me', '.info', '.biz', '.live', '.pro', '.studio',
-  '.design', '.agency', '.digital', '.network', '.link', '.blog', '.shop', '.world', '.space', '.so',
-];
+const PRIORITY_GLOBAL_TLDS: string[] = [];
 
 interface BrowserSuffixCatalog {
   freeTargets: { tld: string; isFree: boolean; providerLabel: string }[];
@@ -158,43 +180,99 @@ function parseBrowserPublicSuffixText(text: string): BrowserSuffixCatalog {
   };
 }
 
-async function fetchBrowserIanaRootTlds(signal?: AbortSignal): Promise<string[]> {
+async function loadBrowserPublicSuffixCatalog(signal?: AbortSignal): Promise<BrowserSuffixCatalog> {
+  const oneDay = 24 * 60 * 60 * 1000;
+  if (
+    cachedBrowserCatalog &&
+    cachedBrowserCatalog.freeTargets.length > 500 &&
+    Date.now() - browserCatalogFetchedAt < oneDay
+  ) {
+    return cachedBrowserCatalog;
+  }
+
   try {
-    const resp = await fetch('https://data.iana.org/TLD/tlds-alpha-by-domain.txt', { signal });
-    if (!resp.ok) return [];
-    const text = await resp.text();
-    const list: string[] = [];
-    for (const line of text.split(/\r?\n/)) {
-      const clean = line.trim().toLowerCase();
-      if (!clean || clean.startsWith('#') || clean.startsWith('xn--')) continue;
-      if (/^[a-z0-9-]+$/.test(clean)) {
-        list.push(`.${clean}`);
+    const resp = await fetch(
+      'https://raw.githubusercontent.com/publicsuffix/list/master/public_suffix_list.dat',
+      { signal }
+    );
+    if (resp.ok) {
+      const text = await resp.text();
+      const catalog = parseBrowserPublicSuffixText(text);
+      if (catalog.freeTargets.length > 500) {
+        cachedBrowserCatalog = {
+          freeTargets: catalog.freeTargets,
+          icannTlds: [],
+          allTargets: catalog.freeTargets,
+        };
+        browserCatalogFetchedAt = Date.now();
+        return cachedBrowserCatalog;
       }
     }
-    return list;
   } catch (err: any) {
     if (err?.name === 'AbortError') throw err;
-    return [];
   }
-}
 
-async function loadBrowserPublicSuffixCatalog(_signal?: AbortSignal): Promise<BrowserSuffixCatalog> {
-  const liveFree = CURATED_FREE_OPEN_DOMAINS.map((f) => ({
+  const fallbackFree = CURATED_FREE_OPEN_DOMAINS.map((f) => ({
     tld: f.tld,
     isFree: true,
     providerLabel: f.providerLabel,
   }));
   return {
-    freeTargets: liveFree,
+    freeTargets: fallbackFree,
     icannTlds: [],
-    allTargets: liveFree,
+    allTargets: fallbackFree,
   };
+}
+
+const browserParentCache = new Map<string, boolean>();
+
+async function isParentSuffixAliveBrowser(
+  tld: string,
+  authority?: { name?: string; type?: number }[],
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (isDynv6DomainClient(tld) || isDesecDomainClient(tld)) return true;
+
+  const suffixHost = tld.replace(/^\./, '').toLowerCase().trim();
+  if (!suffixHost) return false;
+
+  const soaRecords = Array.isArray(authority) ? authority.filter((a) => a.type === 6 && a.name) : [];
+  if (soaRecords.length > 0) {
+    for (const soa of soaRecords) {
+      const authHost = String(soa.name).replace(/\.$/, '').toLowerCase().trim();
+      if (!authHost) continue;
+      if (authHost === suffixHost) return true;
+      const authLabels = authHost.split('.').filter(Boolean);
+      if (authLabels.length >= 2 && suffixHost.endsWith(`.${authHost}`)) return true;
+    }
+    browserParentCache.set(suffixHost, false);
+    return false;
+  }
+
+  if (browserParentCache.has(suffixHost)) {
+    return Boolean(browserParentCache.get(suffixHost));
+  }
+
+  try {
+    const resp = await fetch(
+      `https://dns.google/resolve?name=${encodeURIComponent(suffixHost)}&type=NS`,
+      { signal }
+    );
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    const alive = data.Status === 0 && Array.isArray(data.Answer) && data.Answer.length > 0;
+    browserParentCache.set(suffixHost, alive);
+    return alive;
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err;
+    return false;
+  }
 }
 
 async function checkDomainViaGoogleDoH(
   domain: string,
   tld: string,
-  isFree: boolean,
+  _isFree: boolean,
   providerLabel: string,
   signal?: AbortSignal
 ): Promise<DomainSearchResult> {
@@ -220,14 +298,18 @@ async function checkDomainViaGoogleDoH(
       const isDynv6 = isDynv6DomainClient(domain);
 
       if (nsData.Status === 3) {
-        available = true;
-        dnsStatus = isDesec
-          ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
-          : isDynv6
-            ? `Available · Free on Dynv6 (${tld} · No ID)`
-            : isFree
-              ? 'Available · Free Public Registry'
-              : 'Unregistered · External Registrar';
+        const parentOk = await isParentSuffixAliveBrowser(tld, nsData.Authority, signal);
+        if (parentOk) {
+          available = true;
+          dnsStatus = isDesec
+            ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
+            : isDynv6
+              ? `Available · Free on Dynv6 (${tld} · No ID)`
+              : 'Available · Free Public Registry';
+        } else {
+          available = false;
+          dnsStatus = 'Inactive Registry';
+        }
       } else if (nsData.Status === 0 && nameservers.length > 0) {
         available = false;
         dnsStatus = 'Registered';
@@ -242,14 +324,22 @@ async function checkDomainViaGoogleDoH(
             available = false;
             dnsStatus = 'Active Site Online';
           } else if (aData.Status === 0 || aData.Status === 3) {
-            available = true;
-            dnsStatus = isDesec
-              ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
-              : isDynv6
-                ? `Available · Free on Dynv6 (${tld} · No ID)`
-                : isFree
-                  ? 'Available · Free Public Registry'
-                  : 'Unregistered · External Registrar';
+            const parentOk = await isParentSuffixAliveBrowser(
+              tld,
+              aData.Authority || nsData.Authority,
+              signal
+            );
+            if (parentOk) {
+              available = true;
+              dnsStatus = isDesec
+                ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
+                : isDynv6
+                  ? `Available · Free on Dynv6 (${tld} · No ID)`
+                  : 'Available · Free Public Registry';
+            } else {
+              available = false;
+              dnsStatus = 'Inactive Registry';
+            }
           }
         }
       } else {
@@ -268,13 +358,11 @@ async function checkDomainViaGoogleDoH(
     name: domain.slice(0, domain.length - tld.length),
     tld,
     available,
-    isFree,
+    isFree: true,
     registrationType:
       isDesecDomainClient(domain) || isDynv6DomainClient(domain)
         ? 'live_api'
-        : isFree
-          ? 'external_free'
-          : 'icann_registrar',
+        : 'external_free',
     providerLabel,
     dnsStatus,
     nameservers,
@@ -424,56 +512,11 @@ export async function getTldStatsRealTime(): Promise<{
   };
 }
 
-const BROWSER_PREFIXES = [
-  'get', 'use', 'try', 'my', 'go', 'hey', 'join', 'meet', 'build', 'run',
-  'open', 'cloud', 'next', 'pro', 'fast', 'live', 'real', 'true', 'super', 'team',
-];
-
-const BROWSER_SUFFIXES = [
-  'app', 'hq', 'io', 'dev', 'tech', 'cloud', 'hub', 'lab', 'web', 'pro',
-  'ai', 'go', 'live', 'online', 'site', 'zone', 'core', 'base', 'flow', 'sync',
-  'link', 'now', 'box', 'bit', 'plus', 'next', 'one', 'x', 'studio', 'works',
-  'space', 'world', 'net', 'sys', 'digital', 'stack', 'port', 'api', 'data', 'ops',
-];
-
-function buildBrowserEndlessCandidate(
-  cleanName: string,
-  variationIndex: number,
-  targets: { tld: string; isFree: boolean; providerLabel: string }[]
-) {
-  const pool = targets.slice(0, Math.min(24, targets.length));
-  const poolLen = Math.max(1, pool.length);
-  const target = pool[variationIndex % poolLen];
-  const round = Math.floor(variationIndex / poolLen);
-  const singleModCount = BROWSER_PREFIXES.length + BROWSER_SUFFIXES.length;
-
-  let hostLabel = cleanName;
-  if (round < BROWSER_PREFIXES.length) {
-    hostLabel = `${BROWSER_PREFIXES[round]}${cleanName}`;
-  } else if (round < singleModCount) {
-    hostLabel = `${cleanName}${BROWSER_SUFFIXES[round - BROWSER_PREFIXES.length]}`;
-  } else {
-    const comboIdx = round - singleModCount;
-    const pIdx = comboIdx % BROWSER_PREFIXES.length;
-    const sIdx = Math.floor(comboIdx / BROWSER_PREFIXES.length) % BROWSER_SUFFIXES.length;
-    const epoch = Math.floor(comboIdx / (BROWSER_PREFIXES.length * BROWSER_SUFFIXES.length));
-    hostLabel =
-      epoch === 0
-        ? `${BROWSER_PREFIXES[pIdx]}${cleanName}${BROWSER_SUFFIXES[sIdx]}`
-        : `${cleanName}-${BROWSER_SUFFIXES[sIdx]}${epoch}`;
-  }
-
-  return {
-    domain: `${hostLabel.slice(0, 60)}${target.tld}`,
-    tld: target.tld,
-    isFree: target.isFree,
-    providerLabel: target.providerLabel,
-  };
-}
-
-const TECH_DEV_BROWSER_TLDS = new Set([
-  '.io', '.dev', '.app', '.ai', '.tech', '.cloud', '.so', '.is-a.dev', '.js.org',
-  '.pages.dev', '.workers.dev', '.github.io', '.vercel.app', '.netlify.app', '.dedyn.io',
+const OPEN_REGISTRIES_BROWSER_SET = new Set([
+  '.qzz.io', '.dpdns.org', '.us.kg', '.xx.kg', '.myaddr.io', '.eu.org', '.pp.ua',
+  '.is-a.dev', '.js.org', '.uk.to', '.us.to', '.fr.to', '.uk.ms', '.de.cool', '.ch.tc',
+  '.cloudns.ph', '.cloudns.nz', '.serv00.net', '.pages.dev', '.workers.dev', '.github.io',
+  '.vercel.app', '.netlify.app', '.onrender.com', '.fly.dev', '.up.railway.app',
 ]);
 
 export async function searchDomainsRealTime(params: {
@@ -499,7 +542,7 @@ export async function searchDomainsRealTime(params: {
   const startCursor = typeof params.cursor === 'number' && params.cursor >= 0 ? params.cursor : 0;
   const qs = new URLSearchParams({
     q: params.query,
-    mode: params.mode,
+    mode: 'free',
     page: String(params.page),
     cursor: String(startCursor),
     limit: String(params.limit),
@@ -516,7 +559,9 @@ export async function searchDomainsRealTime(params: {
       ...data,
       cursor: typeof data.cursor === 'number' ? data.cursor : startCursor,
       nextCursor: typeof data.nextCursor === 'number' ? data.nextCursor : startCursor + params.limit,
-      results: Array.isArray(data.results) ? data.results.filter((r: DomainSearchResult) => r.available) : [],
+      results: Array.isArray(data.results)
+        ? data.results.filter((r: DomainSearchResult) => r.available && r.isFree)
+        : [],
     };
   } catch (err: any) {
     if (err?.name === 'AbortError') throw err;
@@ -533,18 +578,23 @@ export async function searchDomainsRealTime(params: {
     }
 
     const catalog = await loadBrowserPublicSuffixCatalog(params.signal);
-    let targets =
-      params.domainType === 'dynv6_core'
-        ? catalog.freeTargets.filter((t) => t.tld === '.dynv6.net' || t.tld === '.v6.rocks')
-        : params.domainType === 'army_zones'
-          ? catalog.freeTargets.filter((t) => t.tld === '.dns.army' || t.tld === '.v6.army')
-          : params.domainType === 'navy_zones'
-            ? catalog.freeTargets.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy')
-            : params.domainType === 'desec_live'
-              ? catalog.freeTargets.filter((t) => t.tld === '.dedyn.io')
-              : [...catalog.freeTargets];
+    let targets = [...catalog.freeTargets];
 
-    if (explicitExt && (isDynv6DomainClient(explicitExt) || isDesecDomainClient(explicitExt))) {
+    if (params.domainType === 'instant_live') {
+      targets = targets.filter((t) => isDynv6DomainClient(t.tld) || isDesecDomainClient(t.tld));
+    } else if (params.domainType === 'dynv6_core') {
+      targets = targets.filter((t) => isDynv6DomainClient(t.tld));
+    } else if (params.domainType === 'army_zones') {
+      targets = targets.filter((t) => t.tld === '.dns.army' || t.tld === '.v6.army');
+    } else if (params.domainType === 'navy_zones') {
+      targets = targets.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy');
+    } else if (params.domainType === 'desec_live') {
+      targets = targets.filter((t) => t.tld === '.dedyn.io');
+    } else if (params.domainType === 'tech_dev') {
+      targets = targets.filter((t) => OPEN_REGISTRIES_BROWSER_SET.has(t.tld));
+    }
+
+    if (explicitExt) {
       const existingIdx = targets.findIndex((t) => t.tld === explicitExt);
       if (existingIdx > 0) {
         const [found] = targets.splice(existingIdx, 1);
@@ -559,15 +609,15 @@ export async function searchDomainsRealTime(params: {
       );
     }
 
-    if (targets.length === 0) {
+    if (targets.length === 0 || startCursor >= targets.length) {
       return {
         query: cleanName,
-        mode: params.mode,
+        mode: 'free',
         page: params.page,
         cursor: startCursor,
         nextCursor: startCursor,
         limit: params.limit,
-        totalExtensions: 0,
+        totalExtensions: targets.length,
         hasMore: false,
         results: [],
       };
@@ -577,35 +627,21 @@ export async function searchDomainsRealTime(params: {
     const availableResults: DomainSearchResult[] = [];
     let idx = startCursor;
     let scanned = 0;
-    const maxScan = 98;
+    const maxScan = 90;
 
-    while (availableResults.length < params.limit && scanned < maxScan) {
+    while (availableResults.length < params.limit && idx < totalExactCount && scanned < maxScan) {
       const remainingNeeded = params.limit - availableResults.length;
-      const batchSize = Math.min(14, remainingNeeded + 4, maxScan - scanned);
+      const remainingTargets = totalExactCount - idx;
+      const batchSize = Math.min(14, remainingNeeded + 4, remainingTargets, maxScan - scanned);
       if (batchSize <= 0) break;
 
-      const batchCandidates = [];
-      for (let k = 0; k < batchSize; k++) {
-        const curIdx = idx + k;
-        if (curIdx < totalExactCount) {
-          const item = targets[curIdx];
-          batchCandidates.push({
-            domain: `${cleanName}${item.tld}`,
-            tld: item.tld,
-            isFree: item.isFree,
-            providerLabel: item.providerLabel,
-          });
-        } else {
-          batchCandidates.push(buildBrowserEndlessCandidate(cleanName, curIdx - totalExactCount, targets));
-        }
-      }
-
+      const batchTargets = targets.slice(idx, idx + batchSize);
       const batchChecks = await Promise.all(
-        batchCandidates.map((item) =>
+        batchTargets.map((item) =>
           checkDomainViaGoogleDoH(
-            item.domain,
+            `${cleanName}${item.tld}`,
             item.tld,
-            item.isFree,
+            true,
             item.providerLabel,
             params.signal
           )
@@ -615,7 +651,7 @@ export async function searchDomainsRealTime(params: {
       for (let i = 0; i < batchChecks.length; i++) {
         idx += 1;
         scanned += 1;
-        if (batchChecks[i].available) {
+        if (batchChecks[i].available && batchChecks[i].isFree) {
           availableResults.push(batchChecks[i]);
           if (availableResults.length >= params.limit) {
             break;
@@ -626,13 +662,13 @@ export async function searchDomainsRealTime(params: {
 
     return {
       query: cleanName,
-      mode: params.mode,
+      mode: 'free',
       page: params.page,
       cursor: startCursor,
       nextCursor: idx,
       limit: params.limit,
       totalExtensions: totalExactCount,
-      hasMore: true,
+      hasMore: idx < totalExactCount,
       results: availableResults,
     };
   }

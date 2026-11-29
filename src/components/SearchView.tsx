@@ -38,7 +38,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [nextCursor, setNextCursor] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [totalExtensions, setTotalExtensions] = useState(0);
-  const [freeTotal, setFreeTotal] = useState(6);
+  const [freeTotal, setFreeTotal] = useState(2500);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
@@ -199,9 +199,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
     '.dns.navy',
     '.v6.navy',
     '.dedyn.io',
+    '.qzz.io',
+    '.us.kg',
+    '.dpdns.org',
+    '.myaddr.io',
+    '.eu.org',
+    '.pp.ua',
+    '.pages.dev',
+    '.workers.dev',
   ];
 
-  const liveZoneCount = freeTotal > 0 ? freeTotal : caps.desecConfigured ? 7 : 6;
+  const freeCountLabel =
+    freeTotal > 0 ? `${freeTotal.toLocaleString()}+` : '2,500+';
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -222,7 +231,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900">Find Your Free Live Domain</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Type your app name to discover endless available domains that register <strong>100% live and free ($0.00)</strong> on global DNS the moment you tap <strong>Get Domain</strong>.
+            Type your exact name to check real available <strong>$0.00 / Free</strong> domains across instant-live zones and {freeCountLabel} active open registries. Unavailable and paid domains are automatically hidden.
           </p>
         </div>
 
@@ -248,7 +257,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 setTldFilter(e.target.value);
                 if (domainType !== 'all_free') setDomainType('all_free');
               }}
-              placeholder="Filter (.dynv6.net, .v6.army)"
+              placeholder="Filter (.dynv6.net, .qzz.io)"
               className="w-full bg-slate-50 border border-slate-300 focus:border-blue-600 focus:bg-white rounded-xl pl-9 pr-3 py-3 text-xs text-slate-900 focus:outline-none"
             />
           </div>
@@ -256,10 +265,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
         <div className="space-y-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700">Select Live Domain Zone</span>
+            <span className="text-xs font-semibold text-slate-700">Select Free Domain Type</span>
             {results.length > 0 && (
               <span className="text-xs text-slate-500 tabular-nums">
-                {results.length} instant-live domains ready
+                {results.length} live-available domains found
               </span>
             )}
           </div>
@@ -267,11 +276,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {(
               [
-                { id: 'all_free', label: 'All Live Free ($0)', sub: `${liveZoneCount} live zones` },
-                { id: 'dynv6_core', label: 'Dynv6 Classic', sub: '.dynv6.net / .v6.rocks' },
-                { id: 'army_zones', label: 'Army Zones', sub: '.dns.army / .v6.army' },
-                { id: 'navy_zones', label: 'Navy Zones', sub: '.dns.navy / .v6.navy' },
-                { id: 'desec_live', label: 'deSEC Zone', sub: '.dedyn.io' },
+                { id: 'all_free', label: 'All Free ($0)', sub: `${freeCountLabel} suffixes` },
+                { id: 'instant_live', label: 'Instant Live DNS', sub: 'Dynv6 & deSEC 1-Click' },
+                { id: 'dynv6_core', label: 'Dynv6 Zones', sub: '.dynv6.net, .rocks, .army, .navy' },
+                { id: 'tech_dev', label: 'Open Registries', sub: '.qzz.io, .us.kg, .eu.org' },
+                { id: 'desec_live', label: 'deSEC Live', sub: '.dedyn.io' },
               ] as const
             ).map((cat) => {
               const active = domainType === cat.id;
@@ -544,8 +553,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />}
                 <span>
                   {loadingMore
-                    ? 'Pulling more live domains...'
-                    : 'Load More Endless Live Variations'}
+                    ? 'Checking more live domains...'
+                    : totalExtensions > nextCursor
+                      ? `Load More Available Domains (${(totalExtensions - nextCursor).toLocaleString()} suffixes left)`
+                      : 'Load More Available Domains'}
                 </span>
               </button>
             </div>

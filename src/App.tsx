@@ -234,22 +234,29 @@ function PortalAppContent() {
     const domainId = `dom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nextYear = `${new Date().getFullYear() + 1}-12-31`;
+    const isLiveApi = result.registrationType === 'live_api';
 
     try {
-      const prov = await provisionLiveDomainRealTime({
-        domain: result.domain,
-        desecToken: desecToken || undefined,
-        dynv6Token: dynv6Token || undefined,
-      });
+      let liveNameservers: string[] = [];
+      let resolvedProvider = result.providerLabel;
 
-      if (!prov?.provisionedLive) {
-        throw new Error(
-          prov?.message ||
-            `${result.domain} could not be registered live on global DNS. Try another available live domain.`
-        );
+      if (isLiveApi) {
+        const prov = await provisionLiveDomainRealTime({
+          domain: result.domain,
+          desecToken: desecToken || undefined,
+          dynv6Token: dynv6Token || undefined,
+        });
+
+        if (!prov?.provisionedLive) {
+          throw new Error(
+            prov?.message ||
+              `${result.domain} could not be registered live on global DNS. Try another available live domain.`
+          );
+        }
+
+        liveNameservers = Array.isArray(prov.nameservers) ? prov.nameservers : [];
+        if (prov.provider) resolvedProvider = prov.provider;
       }
-
-      const liveNameservers = Array.isArray(prov.nameservers) ? prov.nameservers : [];
 
       const { data: domainRow, error: domErr } = await supabase
         .from('domains')
@@ -259,8 +266,8 @@ function PortalAppContent() {
           domain: result.domain,
           name: result.name,
           tld: result.tld,
-          provider_label: prov.provider || result.providerLabel,
-          status: 'active',
+          provider_label: resolvedProvider,
+          status: isLiveApi ? 'active' : 'pending_dns',
           nameserver_mode: liveNameservers.length > 0 ? 'custom' : 'default',
           nameservers: liveNameservers,
           registrar_lock: true,
@@ -293,13 +300,21 @@ function PortalAppContent() {
       setOrders((prev) => [mappedOrder, ...prev]);
       setActiveDomainId(domainId);
 
-      setToast(
-        `${result.domain} is now LIVE on global DNS (${liveNameservers.join(', ')}). Add your Vercel/hosting DNS records now.`
-      );
-      setTimeout(() => setToast(''), 7000);
-      setActiveSection('manage_dns');
+      if (isLiveApi) {
+        setToast(
+          `${result.domain} is now LIVE on global DNS (${liveNameservers.join(', ')}). Add your Vercel/hosting DNS records now.`
+        );
+        setTimeout(() => setToast(''), 7000);
+        setActiveSection('manage_dns');
+      } else {
+        setToast(
+          `Added ${result.domain} ($0.00 Free). Connect Cloudflare DNS or set nameservers to take it live.`
+        );
+        setTimeout(() => setToast(''), 7000);
+        setActiveSection('manage_nameservers');
+      }
     } catch (err: any) {
-      setToast(err?.message || 'Could not register domain live on global DNS. Please try another name.');
+      setToast(err?.message || 'Could not add domain right now. Please try another name.');
       setTimeout(() => setToast(''), 5500);
     } finally {
       setAcquiringDomain(null);

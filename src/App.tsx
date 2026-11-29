@@ -307,10 +307,16 @@ function PortalAppContent() {
 
       if (isLiveApi) {
         setToast(
-          `${result.domain} is now LIVE on global DNS (${liveNameservers.join(', ')}). Add your Vercel/hosting DNS records now.`
+          `${result.domain} is LIVE globally (${liveNameservers.join(', ')}). Copy it or add Vercel/hosting DNS records below.`
         );
         setTimeout(() => setToast(''), 7000);
         setActiveSection('manage_dns');
+      } else if (result.registrationType === 'icann_registrar') {
+        setToast(
+          `Added ${result.domain} to your portal. Connect your Cloudflare/registrar nameservers or add DNS records to verify it.`
+        );
+        setTimeout(() => setToast(''), 7000);
+        setActiveSection('manage_nameservers');
       } else {
         setToast(
           `Added ${result.domain} ($0.00 Free). Connect Cloudflare DNS or set nameservers to take it live.`
@@ -600,6 +606,7 @@ function PortalAppContent() {
         {activeSection === 'manage_dns' && (
           <ManageDnsView
             domains={domains}
+            activeDomainName={activeDomainObj?.domain}
             onOpenCloudflare={(d) => {
               setActiveDomainId(d.id);
               setCloudflareModalDomain(d);

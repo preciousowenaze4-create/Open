@@ -1,12 +1,23 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { DomainSearchCategory, DomainSearchResult, PortalSection } from '../types';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { DomainSearchResult, PortalSection } from '../types';
 import {
-  getDomainCapabilitiesRealTime,
-  getTldStatsRealTime,
+  getTldCatalogRealTime,
   searchDomainsRealTime,
+  TldCatalogResponse,
 } from '../utils/api';
 import { getSupabaseClient } from '../supabase';
-import { Search, Globe, Check, ArrowRight, Loader2, Filter, ExternalLink, CheckCircle2, Zap, RefreshCw, AlertCircle } from 'lucide-react';
+import {
+  Search,
+  Globe,
+  Check,
+  ArrowRight,
+  Loader2,
+  ExternalLink,
+  Zap,
+  Copy,
+  ChevronDown,
+  X,
+} from 'lucide-react';
 
 interface SearchViewProps {
   onGetDomain: (result: DomainSearchResult) => Promise<void>;
@@ -30,57 +41,64 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onSaveDynv6Token,
 }) => {
   const [appName, setAppName] = useState('');
-  const [domainType, setDomainType] = useState<DomainSearchCategory>('all_free');
   const [tldFilter, setTldFilter] = useState('');
+  const [catalog, setCatalog] = useState<TldCatalogResponse | null>(null);
   const [results, setResults] = useState<DomainSearchResult[]>([]);
   const [selectedPreview, setSelectedPreview] = useState<DomainSearchResult | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [nextCursor, setNextCursor] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [totalExtensions, setTotalExtensions] = useState(0);
-  const [freeTotal, setFreeTotal] = useState(2500);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const [caps, setCaps] = useState<{
-    desecConfigured: boolean;
-    dynv6Configured: boolean;
-    apiReachable: boolean;
-  }>({
-    desecConfigured: false,
-    dynv6Configured: false,
-    apiReachable: true,
-  });
-  const [capsLoaded, setCapsLoaded] = useState(false);
-  const [checkingCaps, setCheckingCaps] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-
-  const refreshCapabilities = () => {
-    setCheckingCaps(true);
-    getDomainCapabilitiesRealTime()
-      .then((res) => {
-        setCaps(res);
-      })
-      .finally(() => {
-        setCapsLoaded(true);
-        setCheckingCaps(false);
-      });
-  };
 
   useEffect(() => {
     void desecToken;
     void onSaveDesecToken;
     void dynv6Token;
     void onSaveDynv6Token;
-    getTldStatsRealTime()
-      .then((d) => {
-        if (d.freeCount) setFreeTotal(d.freeCount);
+
+    let active = true;
+    getTldCatalogRealTime()
+      .then((res) => {
+        if (active) setCatalog(res);
       })
       .catch(() => {});
-    refreshCapabilities();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const effectiveMode: 'free' | 'all' = 'free';
+  const allDropdownTlds = useMemo(() => {
+    if (!catalog) return new Set<string>();
+    return new Set([
+      ...catalog.instant.map((t) => t.tld),
+      ...catalog.openFree.map((t) => t.tld),
+      ...catalog.globalIcann.map((t) => t.tld),
+    ]);
+  }, [catalog]);
+
+  const normalizedFilter = useMemo(() => {
+    const clean = tldFilter.trim().toLowerCase().replace(/^https?:\/\//i, '');
+    if (!clean) return '';
+    return clean.startsWith('.') ? clean : `.${clean}`;
+  }, [tldFilter]);
+
+  const dropdownValue = useMemo(() => {
+    if (!normalizedFilter) return '';
+    return allDropdownTlds.has(normalizedFilter) ? normalizedFilter : '__custom__';
+  }, [normalizedFilter, allDropdownTlds]);
+
+  const hasExplicitExtInQuery = useMemo(() => {
+    const clean = appName.trim().toLowerCase();
+    return /^[a-z0-9-]+\.[a-z0-9.-]+$/i.test(clean);
+  }, [appName]);
+
+  const effectiveMode: 'free' | 'all' =
+    normalizedFilter || hasExplicitExtInQuery ? 'all' : 'free';
 
   useEffect(() => {
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
@@ -95,11 +113,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }
 
     const timer = setTimeout(() => {
-      runSearch(clean, effectiveMode, domainType, 1, 0, tldFilter, false);
-    }, 280);
+      runSearch(clean, effectiveMode, 1, 0, normalizedFilter, false);
+    }, 260);
 
     return () => clearTimeout(timer);
-  }, [appName, domainType, tldFilter]);
+  }, [appName, normalizedFilter, effectiveMode]);
 
   const filterOutClaimedDomains = async (items: DomainSearchResult[]) => {
     const ownedSet = new Set(ownedDomains.map((d) => d.toLowerCase()));
@@ -119,7 +137,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           filtered = filtered.filter((item) => !claimedSet.has(item.domain.toLowerCase()));
         }
       } catch {
-        // RPC optional until SQL update is run in Supabase
+        // RPC optional
       }
     }
 
@@ -129,7 +147,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const runSearch = async (
     query: string,
     searchMode: 'free' | 'all',
-    category: DomainSearchCategory,
     targetPage: number,
     cursor: number,
     filter: string,
@@ -147,7 +164,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
       const data = await searchDomainsRealTime({
         query,
         mode: searchMode,
-        domainType: category,
         page: targetPage,
         cursor,
         limit: 24,
@@ -187,227 +203,145 @@ export const SearchView: React.FC<SearchViewProps> = ({
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
     const basePart = clean.split('.')[0] || '';
     if (basePart.length >= 2 && hasMore && !loadingMore) {
-      runSearch(clean, effectiveMode, domainType, page + 1, nextCursor, tldFilter, true);
+      runSearch(clean, effectiveMode, page + 1, nextCursor, normalizedFilter, true);
     }
   };
 
-  const quickExtensions = [
-    '.dynv6.net',
-    '.v6.rocks',
-    '.dns.army',
-    '.v6.army',
-    '.dns.navy',
-    '.v6.navy',
-    '.dedyn.io',
-    '.qzz.io',
-    '.us.kg',
-    '.dpdns.org',
-    '.myaddr.io',
-    '.eu.org',
-    '.pp.ua',
-    '.pages.dev',
-    '.workers.dev',
-  ];
-
-  const freeCountLabel =
-    freeTotal > 0 ? `${freeTotal.toLocaleString()}+` : '2,500+';
+  const handleCopyDomain = (domainName: string) => {
+    navigator.clipboard.writeText(domainName);
+    setCopiedDomain(domainName);
+    setTimeout(() => setCopiedDomain((curr) => (curr === domainName ? null : curr)), 1800);
+  };
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
       <div className="text-xs text-slate-500 flex items-center gap-2">
-        <button type="button" onClick={() => onNavigate('dashboard')} className="hover:text-blue-600 cursor-pointer">
+        <button
+          type="button"
+          onClick={() => onNavigate('dashboard')}
+          className="hover:text-blue-600 cursor-pointer"
+        >
           Portal Home
         </button>
         <span>/</span>
-        <button type="button" onClick={() => onNavigate('my_domains')} className="hover:text-blue-600 cursor-pointer">
+        <button
+          type="button"
+          onClick={() => onNavigate('my_domains')}
+          className="hover:text-blue-600 cursor-pointer"
+        >
           Domains
         </button>
         <span>/</span>
-        <span className="text-blue-600 font-medium">Register a New Domain</span>
+        <span className="text-blue-600 font-medium">Find Domain</span>
       </div>
 
-      {/* Domain Search Box */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900">Find Your Free Live Domain</h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Type your exact name to check real available <strong>$0.00 / Free</strong> domains across instant-live zones and {freeCountLabel} active open registries. Unavailable and paid domains are automatically hidden.
-          </p>
+      {/* Unified Live Search Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+              Find &amp; Connect a Live Domain
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+              Search any name across live DNS &amp; RDAP registries worldwide. Unavailable domains are hidden automatically.
+            </p>
+          </div>
+          {results.length > 0 && (
+            <span className="text-xs font-semibold text-emerald-700 tabular-nums">
+              {results.length} available
+            </span>
+          )}
         </div>
 
-        <div className="flex flex-col md:flex-row gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-blue-600 absolute left-3.5 top-3.5" />
+        {/* Single Unified Search Bar: Domain Name + Extension Dropdown + Extension Input */}
+        <div className="flex flex-col md:flex-row items-stretch bg-slate-50 border border-slate-300 focus-within:border-blue-600 focus-within:bg-white rounded-2xl overflow-hidden transition-colors">
+          {/* 1. Domain / Brand Name */}
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-blue-600 absolute left-3.5 top-3.5 pointer-events-none" />
             <input
               type="text"
               value={appName}
               onChange={(e) => setAppName(e.target.value)}
-              placeholder="Enter your app or brand name (e.g. aicraft, shopflow)..."
-              className="w-full bg-slate-50 border border-slate-300 focus:border-blue-600 focus:bg-white rounded-xl pl-10 pr-10 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
+              placeholder="Enter domain or app name (e.g. mybrand, shopflow)..."
+              className="w-full bg-transparent pl-10 pr-9 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
             />
-            {loading && <Loader2 className="w-4 h-4 text-blue-600 animate-spin absolute right-3.5 top-3.5" />}
-          </div>
-
-          <div className="relative w-full md:w-56">
-            <Filter className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-            <input
-              type="text"
-              value={tldFilter}
-              onChange={(e) => {
-                setTldFilter(e.target.value);
-                if (domainType !== 'all_free') setDomainType('all_free');
-              }}
-              placeholder="Filter (.dynv6.net, .qzz.io)"
-              className="w-full bg-slate-50 border border-slate-300 focus:border-blue-600 focus:bg-white rounded-xl pl-9 pr-3 py-3 text-xs text-slate-900 focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="space-y-3 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700">Select Free Domain Type</span>
-            {results.length > 0 && (
-              <span className="text-xs text-slate-500 tabular-nums">
-                {results.length} live-available domains found
-              </span>
+            {loading && (
+              <Loader2 className="w-4 h-4 text-blue-600 animate-spin absolute right-3 top-3.5" />
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {(
-              [
-                { id: 'all_free', label: 'All Free ($0)', sub: `${freeCountLabel} suffixes` },
-                { id: 'instant_live', label: 'Instant Live DNS', sub: 'Dynv6 & deSEC 1-Click' },
-                { id: 'dynv6_core', label: 'Dynv6 Zones', sub: '.dynv6.net, .rocks, .army, .navy' },
-                { id: 'tech_dev', label: 'Open Registries', sub: '.qzz.io, .us.kg, .eu.org' },
-                { id: 'desec_live', label: 'deSEC Live', sub: '.dedyn.io' },
-              ] as const
-            ).map((cat) => {
-              const active = domainType === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setDomainType(cat.id)}
-                  className={`px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
-                  }`}
-                >
-                  <div className="text-xs font-bold truncate">{cat.label}</div>
-                  <div
-                    className={`text-[10px] truncate ${
-                      active ? 'text-blue-100' : 'text-slate-500'
-                    }`}
-                  >
-                    {cat.sub}
-                  </div>
-                </button>
-              );
-            })}
+          <div className="h-px md:h-auto md:w-px bg-slate-200" />
+
+          {/* 2. Dynamic Extension Dropdown (from live IANA & Public Suffix catalogs) */}
+          <div className="relative md:w-52 shrink-0 bg-white/70 md:bg-transparent">
+            <select
+              aria-label="Select extension"
+              value={dropdownValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__custom__') return;
+                setTldFilter(val);
+              }}
+              className="w-full h-full appearance-none bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none cursor-pointer"
+            >
+              <option value="">All Free ($0 Live)</option>
+              {catalog && catalog.instant.length > 0 && (
+                <optgroup label="Instant 1-Click Live DNS ($0)">
+                  {catalog.instant.map((item) => (
+                    <option key={`inst-${item.tld}`} value={item.tld}>
+                      {item.tld} ($0 Instant)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {catalog && catalog.globalIcann.length > 0 && (
+                <optgroup label="Global &amp; Country Extensions (IANA)">
+                  {catalog.globalIcann.map((item) => (
+                    <option key={`glob-${item.tld}`} value={item.tld}>
+                      {item.tld}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {catalog && catalog.openFree.length > 0 && (
+                <optgroup label="Open Free Registries ($0)">
+                  {catalog.openFree.map((item) => (
+                    <option key={`free-${item.tld}`} value={item.tld}>
+                      {item.tld} ($0)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {dropdownValue === '__custom__' && (
+                <option value="__custom__">{normalizedFilter}</option>
+              )}
+            </select>
+            <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-3.5 pointer-events-none" />
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-            <span className="text-[11px] font-medium text-slate-500 mr-1">Quick extension:</span>
-            {quickExtensions.map((ext) => {
-              const active = tldFilter.trim().toLowerCase() === ext;
-              return (
-                <button
-                  key={ext}
-                  type="button"
-                  onClick={() => {
-                    if (active) {
-                      setTldFilter('');
-                    } else {
-                      setTldFilter(ext);
-                      if (domainType !== 'all_free') {
-                        setDomainType('all_free');
-                      }
-                    }
-                  }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  {ext}
-                </button>
-              );
-            })}
+          <div className="h-px md:h-auto md:w-px bg-slate-200" />
+
+          {/* 3. Direct Custom Extension Input (.com, .ng, .dynv6.net, etc.) */}
+          <div className="relative md:w-48 shrink-0">
+            <input
+              type="text"
+              aria-label="Type custom extension"
+              value={tldFilter}
+              onChange={(e) => setTldFilter(e.target.value)}
+              placeholder="Or type .com, .ng"
+              className="w-full bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none"
+            />
             {tldFilter && (
               <button
                 type="button"
                 onClick={() => setTldFilter('')}
-                className="px-2 py-1 text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                aria-label="Clear extension"
+                className="p-1 text-slate-400 hover:text-slate-700 absolute right-2 top-2.5 cursor-pointer"
               >
-                Clear
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-        </div>
-
-        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600">
-          {!capsLoaded ? (
-            <div className="flex items-center gap-2 text-slate-500">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
-              <span>Checking live DNS provisioning server status...</span>
-            </div>
-          ) : caps.desecConfigured || caps.dynv6Configured ? (
-            <div className="flex items-start gap-2 text-emerald-800">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-emerald-800">Instant Live Global DNS Active:</strong>{' '}
-                {caps.dynv6Configured && (
-                  <>
-                    Claiming <strong>.dynv6.net / .v6.rocks / .dns.army / .v6.army / .dns.navy / .v6.navy</strong> registers automatically on real internet DNS via <strong>Dynv6</strong>.{' '}
-                  </>
-                )}
-                {caps.desecConfigured && (
-                  <>
-                    Claiming <strong>.dedyn.io</strong> registers automatically via <strong>deSEC</strong>.
-                  </>
-                )}
-              </span>
-            </div>
-          ) : !caps.apiReachable ? (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-800">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>
-                  Live server endpoint did not respond yet. If you just redeployed Vercel, hard-refresh your browser once to clear the old cache.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={refreshCapabilities}
-                disabled={checkingCaps}
-                className="px-3 py-1.5 bg-white border border-amber-300 hover:bg-amber-50 text-amber-800 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
-              >
-                <RefreshCw className={`w-3 h-3 ${checkingCaps ? 'animate-spin' : ''}`} />
-                <span>Retry</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <Globe className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                <span>
-                  Automatic instant provisioning uses <strong>DYNV6_API_TOKEN</strong> (.dynv6.net / .v6.rocks / .dns.army / .v6.army / .dns.navy / .v6.navy) or <strong>DESEC_API_TOKEN</strong> (.dedyn.io) from your server environment variables.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={refreshCapabilities}
-                disabled={checkingCaps}
-                className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
-              >
-                <RefreshCw className={`w-3 h-3 ${checkingCaps ? 'animate-spin' : ''}`} />
-                <span>Recheck</span>
-              </button>
-            </div>
-          )}
         </div>
       </div>
 
@@ -417,7 +351,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Selected Domain Preview Card when user taps a domain */}
+      {/* Selected Domain Action Bar */}
       {selectedPreview && (
         <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
@@ -427,6 +361,24 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 {selectedPreview.name}
                 <span className="text-blue-600">{selectedPreview.tld}</span>
               </span>
+              <button
+                type="button"
+                onClick={() => handleCopyDomain(selectedPreview.domain)}
+                className="px-2 py-1 bg-white border border-blue-200 hover:bg-blue-50 text-slate-700 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                title={`Copy ${selectedPreview.domain}`}
+              >
+                {copiedDomain === selectedPreview.domain ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-600" />
+                    <span className="text-emerald-700">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
               <a
                 href={`https://${selectedPreview.domain}`}
                 target="_blank"
@@ -447,7 +399,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <Check className="w-3.5 h-3.5" />
-            <span>Claim {selectedPreview.domain} ({selectedPreview.isFree ? '$0.00' : 'Save'})</span>
+            <span>Get {selectedPreview.domain}</span>
           </button>
         </div>
       )}
@@ -455,9 +407,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {!appName.trim() && results.length === 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
           <Globe className="w-9 h-9 text-blue-600 mx-auto" />
-          <div className="text-base font-bold text-slate-900">Instant Available Domain Search</div>
+          <div className="text-base font-bold text-slate-900">Live Global Domain Search</div>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Enter your desired name above. Unavailable domains are automatically hidden so you only see links ready to claim and connect right away.
+            Enter a name above and pick or type any extension like <strong>.dynv6.net</strong>,{' '}
+            <strong>.dedyn.io</strong>, <strong>.com</strong>, or <strong>.ng</strong>.
           </p>
         </div>
       )}
@@ -465,7 +418,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {!loading && appName.trim().length >= 2 && results.length === 0 && !error && (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
           <div className="text-sm font-semibold text-slate-800">
-            No free matches in this batch yet.
+            No unregistered matches found in this batch.
           </div>
           {hasMore && (
             <button
@@ -484,6 +437,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-200">
           {results.map((item) => {
             const isAcquiring = acquiringDomain === item.domain;
+            const isCopied = copiedDomain === item.domain;
             return (
               <div
                 key={item.domain}
@@ -499,6 +453,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
                       <span className="text-slate-900">{item.name}</span>
                       <span className="text-blue-600">{item.tld}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyDomain(item.domain)}
+                      className="p-1 text-slate-400 hover:text-blue-600 rounded-md cursor-pointer"
+                      title={`Copy ${item.domain}`}
+                      aria-label={`Copy ${item.domain}`}
+                    >
+                      {isCopied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                     {item.registrationType === 'live_api' && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                         <Zap className="w-3 h-3" />
@@ -508,15 +475,17 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     <span className="text-xs text-slate-500">· {item.providerLabel}</span>
                   </div>
                   <div className="text-xs mt-1 flex items-center gap-2 flex-wrap">
-                    <span className="text-emerald-700 font-semibold">
-                      {item.dnsStatus} · No Expiry
-                    </span>
+                    <span className="text-emerald-700 font-semibold">{item.dnsStatus}</span>
                   </div>
                 </div>
 
-              <div className="flex items-center gap-3 shrink-0 justify-between sm:justify-end">
-                  <span className="text-xs font-bold text-emerald-700">
-                    $0.00 / Free
+                <div className="flex items-center gap-3 shrink-0 justify-between sm:justify-end">
+                  <span
+                    className={`text-xs font-bold ${
+                      item.isFree ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {item.isFree ? '$0.00 / Free' : 'ICANN / Ready to Connect'}
                   </span>
                   <button
                     type="button"
@@ -527,7 +496,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     {isAcquiring ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Claiming Live...</span>
+                        <span>Connecting Live...</span>
                       </>
                     ) : (
                       <>

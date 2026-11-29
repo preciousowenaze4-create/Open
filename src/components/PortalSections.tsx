@@ -28,6 +28,7 @@ import {
 
 export const ManageDnsView: React.FC<{
   domains: DomainRecord[];
+  activeDomainName?: string;
   onOpenCloudflare: (domain: DomainRecord) => void;
   onSelectDomainAction: (domain: DomainRecord, section: PortalSection) => void;
   onNavigate: (sec: PortalSection) => void;
@@ -38,6 +39,7 @@ export const ManageDnsView: React.FC<{
   onSaveDynv6Token?: (token: string) => void;
 }> = ({
   domains,
+  activeDomainName,
   onOpenCloudflare,
   onSelectDomainAction,
   onNavigate,
@@ -47,7 +49,7 @@ export const ManageDnsView: React.FC<{
   dynv6Token,
   onSaveDynv6Token,
 }) => {
-  const [selectedDomain, setSelectedDomain] = useState(domains[0]?.domain || '');
+  const [selectedDomain, setSelectedDomain] = useState(activeDomainName || domains[0]?.domain || '');
   const [customInput, setCustomInput] = useState('');
   const [useCustomLookup, setUseCustomLookup] = useState(domains.length === 0);
   const [liveDns, setLiveDns] = useState<LiveDnsLookupResult | null>(null);
@@ -55,13 +57,16 @@ export const ManageDnsView: React.FC<{
   const [lookupError, setLookupError] = useState('');
 
   useEffect(() => {
-    if (domains.length > 0 && !selectedDomain) {
+    if (activeDomainName && domains.some((d) => d.domain === activeDomainName)) {
+      setSelectedDomain(activeDomainName);
+      setUseCustomLookup(false);
+    } else if (domains.length > 0 && !selectedDomain) {
       setSelectedDomain(domains[0].domain);
       setUseCustomLookup(false);
     } else if (domains.length === 0) {
       setUseCustomLookup(true);
     }
-  }, [domains, selectedDomain]);
+  }, [activeDomainName, domains, selectedDomain]);
 
   const activeLookupDomain = cleanDomainHost(useCustomLookup ? customInput : selectedDomain);
 

@@ -81,7 +81,10 @@ export function isDynv6DomainClient(domain: string): boolean {
   return DYNV6_TLDS.some((t) => clean === t || clean.endsWith(t));
 }
 
-const PRIORITY_GLOBAL_TLDS: string[] = [];
+const PRIORITY_GLOBAL_TLDS: string[] = [
+  '.com', '.ng', '.com.ng', '.org.ng', '.net', '.org', '.io', '.dev', '.app',
+  '.ai', '.co', '.uk', '.co.uk', '.ca', '.de', '.xyz', '.me', '.tech', '.online',
+];
 
 interface BrowserSuffixCatalog {
   freeTargets: { tld: string; isFree: boolean; providerLabel: string }[];
@@ -198,12 +201,8 @@ async function loadBrowserPublicSuffixCatalog(signal?: AbortSignal): Promise<Bro
     if (resp.ok) {
       const text = await resp.text();
       const catalog = parseBrowserPublicSuffixText(text);
-      if (catalog.freeTargets.length > 500) {
-        cachedBrowserCatalog = {
-          freeTargets: catalog.freeTargets,
-          icannTlds: [],
-          allTargets: catalog.freeTargets,
-        };
+      if (catalog.allTargets.length > 500) {
+        cachedBrowserCatalog = catalog;
         browserCatalogFetchedAt = Date.now();
         return cachedBrowserCatalog;
       }
@@ -217,10 +216,18 @@ async function loadBrowserPublicSuffixCatalog(signal?: AbortSignal): Promise<Bro
     isFree: true,
     providerLabel: f.providerLabel,
   }));
+  const fallbackIcann = PRIORITY_GLOBAL_TLDS.map((t) => ({
+    tld: t,
+    isFree: false,
+    providerLabel: 'IANA / ICANN Official Extension',
+  }));
   return {
     freeTargets: fallbackFree,
-    icannTlds: [],
-    allTargets: fallbackFree,
+    icannTlds: PRIORITY_GLOBAL_TLDS,
+    allTargets: [
+      ...fallbackIcann,
+      ...fallbackFree.filter((f) => !PRIORITY_GLOBAL_TLDS.includes(f.tld)),
+    ],
   };
 }
 
@@ -269,10 +276,33 @@ async function isParentSuffixAliveBrowser(
   }
 }
 
+async function isRdapRegisteredBrowser(
+  domain: string,
+  signal?: AbortSignal
+): Promise<'registered' | 'available' | 'unknown'> {
+  try {
+    const rdapUrl = domain.endsWith('.com')
+      ? `https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`
+      : domain.endsWith('.net')
+        ? `https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain)}`
+        : `https://rdap.org/domain/${encodeURIComponent(domain)}`;
+    const r = await fetch(rdapUrl, {
+      headers: { Accept: 'application/rdap+json, application/json' },
+      signal,
+    });
+    if (r.status === 200) return 'registered';
+    if (r.status === 404) return 'available';
+    return 'unknown';
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err;
+    return 'unknown';
+  }
+}
+
 async function checkDomainViaGoogleDoH(
   domain: string,
   tld: string,
-  _isFree: boolean,
+  isFree: boolean,
   providerLabel: string,
   signal?: AbortSignal
 ): Promise<DomainSearchResult> {
@@ -280,6 +310,15 @@ async function checkDomainViaGoogleDoH(
   let available = false;
   let dnsStatus = 'Checking...';
   let nameservers: string[] = [];
+  let lookupSource = 'Google Public DNS (Live)';
+  const isDesec = isDesecDomainClient(domain);
+  const isDynv6 = isDynv6DomainClient(domain);
+  const registrationType: 'live_api' | 'external_free' | 'icann_registrar' =
+    isDesec || isDynv6
+      ? 'live_api'
+      : isFree
+        ? 'external_free'
+        : 'icann_registrar';
 
   try {
     const nsRes = await fetch(
@@ -294,18 +333,27 @@ async function checkDomainViaGoogleDoH(
         );
       }
 
-      const isDesec = isDesecDomainClient(domain);
-      const isDynv6 = isDynv6DomainClient(domain);
-
       if (nsData.Status === 3) {
         const parentOk = await isParentSuffixAliveBrowser(tld, nsData.Authority, signal);
         if (parentOk) {
-          available = true;
-          dnsStatus = isDesec
-            ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
-            : isDynv6
-              ? `Available · Free on Dynv6 (${tld} · No ID)`
-              : 'Available · Free Public Registry';
+          if (registrationType === 'icann_registrar') {
+            const rdapState = await isRdapRegisteredBrowser(domain, signal);
+            if (rdapState === 'registered') {
+              available = false;
+              dnsStatus = 'Registered (RDAP)';
+              lookupSource = 'RDAP Registry (Live)';
+            } else {
+              available = true;
+              dnsStatus = 'Available at Registrar · Ready to Connect';
+            }
+          } else {
+            available = true;
+            dnsStatus = isDesec
+              ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
+              : isDynv6
+                ? `Available · Free on Dynv6 (${tld} · No ID)`
+                : 'Available · Free Public Registry';
+          }
         } else {
           available = false;
           dnsStatus = 'Inactive Registry';
@@ -330,12 +378,24 @@ async function checkDomainViaGoogleDoH(
               signal
             );
             if (parentOk) {
-              available = true;
-              dnsStatus = isDesec
-                ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
-                : isDynv6
-                  ? `Available · Free on Dynv6 (${tld} · No ID)`
-                  : 'Available · Free Public Registry';
+              if (registrationType === 'icann_registrar') {
+                const rdapState = await isRdapRegisteredBrowser(domain, signal);
+                if (rdapState === 'registered') {
+                  available = false;
+                  dnsStatus = 'Registered (RDAP)';
+                  lookupSource = 'RDAP Registry (Live)';
+                } else {
+                  available = true;
+                  dnsStatus = 'Available at Registrar · Ready to Connect';
+                }
+              } else {
+                available = true;
+                dnsStatus = isDesec
+                  ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
+                  : isDynv6
+                    ? `Available · Free on Dynv6 (${tld} · No ID)`
+                    : 'Available · Free Public Registry';
+              }
             } else {
               available = false;
               dnsStatus = 'Inactive Registry';
@@ -358,16 +418,13 @@ async function checkDomainViaGoogleDoH(
     name: domain.slice(0, domain.length - tld.length),
     tld,
     available,
-    isFree: true,
-    registrationType:
-      isDesecDomainClient(domain) || isDynv6DomainClient(domain)
-        ? 'live_api'
-        : 'external_free',
+    isFree,
+    registrationType,
     providerLabel,
     dnsStatus,
     nameservers,
     latencyMs: Date.now() - start,
-    lookupSource: 'Google Public DNS (Live)',
+    lookupSource,
   };
 }
 
@@ -453,6 +510,8 @@ export async function deleteDesecDnsRecordRealTime(payload: {
   domain: string;
   type: string;
   host: string;
+  value?: string;
+  priority?: number;
   desecToken?: string;
 }) {
   return await fetchJson('/api/desec/dns/delete', {
@@ -467,6 +526,7 @@ export async function syncDynv6DnsRecordRealTime(payload: {
   type: string;
   host: string;
   value: string;
+  previousValue?: string;
   ttl?: number;
   priority?: number;
   dynv6Token?: string;
@@ -482,6 +542,7 @@ export async function deleteDynv6DnsRecordRealTime(payload: {
   domain: string;
   type: string;
   host: string;
+  value?: string;
   dynv6Token?: string;
 }) {
   return await fetchJson('/api/dynv6/dns/delete', {
@@ -509,6 +570,60 @@ export async function getTldStatsRealTime(): Promise<{
     freeCount: catalog.freeTargets.length,
     ianaTotalCount: catalog.icannTlds.length,
     totalExtensions: catalog.allTargets.length,
+  };
+}
+
+export interface TldCatalogItem {
+  tld: string;
+  isFree: boolean;
+  providerLabel: string;
+  group: 'instant' | 'open_free' | 'global';
+}
+
+export interface TldCatalogResponse {
+  source: string;
+  totalCount: number;
+  instant: TldCatalogItem[];
+  openFree: TldCatalogItem[];
+  globalIcann: TldCatalogItem[];
+}
+
+export async function getTldCatalogRealTime(): Promise<TldCatalogResponse> {
+  try {
+    const data = await fetchJson<TldCatalogResponse>('/api/domains/tlds/catalog', {
+      cache: 'no-store',
+    });
+    if (data && Array.isArray(data.instant) && Array.isArray(data.globalIcann)) {
+      return data;
+    }
+  } catch {
+    // Fallback to live Mozilla Public Suffix catalog
+  }
+
+  const catalog = await loadBrowserPublicSuffixCatalog();
+  const instant: TldCatalogItem[] = catalog.freeTargets
+    .filter((t) => isDynv6DomainClient(t.tld) || isDesecDomainClient(t.tld))
+    .map((t) => ({ ...t, group: 'instant' }));
+  const openFree: TldCatalogItem[] = catalog.freeTargets
+    .filter((t) => !isDynv6DomainClient(t.tld) && !isDesecDomainClient(t.tld))
+    .slice(0, 60)
+    .map((t) => ({ ...t, group: 'open_free' }));
+  const globalIcann: TldCatalogItem[] = catalog.icannTlds.slice(0, 120).map((tld) => {
+    const freeMatch = catalog.freeTargets.find((f) => f.tld === tld);
+    return {
+      tld,
+      isFree: Boolean(freeMatch),
+      providerLabel: freeMatch ? freeMatch.providerLabel : 'IANA / ICANN Official Extension',
+      group: 'global',
+    };
+  });
+
+  return {
+    source: 'Mozilla Public Suffix List (Live)',
+    totalCount: catalog.allTargets.length,
+    instant,
+    openFree,
+    globalIcann,
   };
 }
 
@@ -540,32 +655,37 @@ export async function searchDomainsRealTime(params: {
   results: DomainSearchResult[];
 }> {
   const startCursor = typeof params.cursor === 'number' && params.cursor >= 0 ? params.cursor : 0;
+  const cleanFilter = (params.tldFilter || '').trim();
+  const hasFilterOrAll = params.mode === 'all' || Boolean(cleanFilter);
   const qs = new URLSearchParams({
     q: params.query,
-    mode: 'free',
+    mode: params.mode,
     page: String(params.page),
     cursor: String(startCursor),
     limit: String(params.limit),
   });
   if (params.domainType) qs.set('domainType', params.domainType);
-  if (params.tldFilter?.trim()) qs.set('tldFilter', params.tldFilter.trim());
+  if (cleanFilter) qs.set('tldFilter', cleanFilter);
 
   try {
     const data = await fetchJson(`/api/domains/search?${qs.toString()}`, {
       signal: params.signal,
       cache: 'no-store',
     });
+    const effectiveMode = data.mode === 'all' || hasFilterOrAll ? 'all' : 'free';
     return {
       ...data,
       cursor: typeof data.cursor === 'number' ? data.cursor : startCursor,
       nextCursor: typeof data.nextCursor === 'number' ? data.nextCursor : startCursor + params.limit,
       results: Array.isArray(data.results)
-        ? data.results.filter((r: DomainSearchResult) => r.available && r.isFree)
+        ? data.results.filter(
+            (r: DomainSearchResult) => r.available && (effectiveMode === 'all' || r.isFree)
+          )
         : [],
     };
   } catch (err: any) {
     if (err?.name === 'AbortError') throw err;
-    const rawQuery = params.query.trim().toLowerCase();
+    const rawQuery = params.query.trim().toLowerCase().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
     const explicitExtMatch = rawQuery.match(/^([a-z0-9-]+)(\.[a-z0-9.-]+)$/i);
     const cleanName = (explicitExtMatch ? explicitExtMatch[1] : rawQuery)
       .replace(/\.[a-z0-9.-]+$/i, '')
@@ -578,7 +698,18 @@ export async function searchDomainsRealTime(params: {
     }
 
     const catalog = await loadBrowserPublicSuffixCatalog(params.signal);
-    let targets = [...catalog.freeTargets];
+    const filterLow = cleanFilter.toLowerCase().replace(/^https?:\/\//i, '');
+    const normalizedExt = filterLow
+      ? filterLow.startsWith('.')
+        ? filterLow
+        : `.${filterLow}`
+      : '';
+    const targetExt = explicitExt || normalizedExt;
+    const includeAllMode = params.mode === 'all' || Boolean(targetExt);
+
+    let targets = includeAllMode
+      ? [...catalog.freeTargets, ...catalog.allTargets.filter((t) => !t.isFree)]
+      : [...catalog.freeTargets];
 
     if (params.domainType === 'instant_live') {
       targets = targets.filter((t) => isDynv6DomainClient(t.tld) || isDesecDomainClient(t.tld));
@@ -594,25 +725,29 @@ export async function searchDomainsRealTime(params: {
       targets = targets.filter((t) => OPEN_REGISTRIES_BROWSER_SET.has(t.tld));
     }
 
-    if (explicitExt) {
-      const existingIdx = targets.findIndex((t) => t.tld === explicitExt);
-      if (existingIdx > 0) {
-        const [found] = targets.splice(existingIdx, 1);
-        targets.unshift(found);
-      }
-    }
-
-    const filterText = (params.tldFilter || '').toLowerCase().trim();
-    if (filterText) {
-      targets = targets.filter(
-        (t) => t.tld.includes(filterText) || t.providerLabel.toLowerCase().includes(filterText)
+    if (targetExt) {
+      const exactMatches = targets.filter((t) => t.tld === targetExt);
+      const endsWithMatches = targets.filter((t) => t.tld !== targetExt && t.tld.endsWith(targetExt));
+      const partialMatches = targets.filter(
+        (t) =>
+          t.tld !== targetExt &&
+          !t.tld.endsWith(targetExt) &&
+          (t.tld.includes(filterLow) || t.providerLabel.toLowerCase().includes(filterLow))
       );
+      targets = [...exactMatches, ...endsWithMatches, ...partialMatches];
+      if (exactMatches.length === 0 && /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)) {
+        targets.unshift({
+          tld: targetExt,
+          isFree: false,
+          providerLabel: 'IANA / Public DNS Extension',
+        });
+      }
     }
 
     if (targets.length === 0 || startCursor >= targets.length) {
       return {
         query: cleanName,
-        mode: 'free',
+        mode: includeAllMode ? 'all' : 'free',
         page: params.page,
         cursor: startCursor,
         nextCursor: startCursor,
@@ -641,7 +776,7 @@ export async function searchDomainsRealTime(params: {
           checkDomainViaGoogleDoH(
             `${cleanName}${item.tld}`,
             item.tld,
-            true,
+            item.isFree,
             item.providerLabel,
             params.signal
           )
@@ -651,7 +786,7 @@ export async function searchDomainsRealTime(params: {
       for (let i = 0; i < batchChecks.length; i++) {
         idx += 1;
         scanned += 1;
-        if (batchChecks[i].available && batchChecks[i].isFree) {
+        if (batchChecks[i].available && (includeAllMode || batchChecks[i].isFree)) {
           availableResults.push(batchChecks[i]);
           if (availableResults.length >= params.limit) {
             break;
@@ -662,7 +797,7 @@ export async function searchDomainsRealTime(params: {
 
     return {
       query: cleanName,
-      mode: 'free',
+      mode: includeAllMode ? 'all' : 'free',
       page: params.page,
       cursor: startCursor,
       nextCursor: idx,

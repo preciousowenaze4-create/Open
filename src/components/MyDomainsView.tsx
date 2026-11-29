@@ -16,6 +16,8 @@ import {
   Tag,
   ArrowLeftRight,
   X,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 interface MyDomainsViewProps {
@@ -43,8 +45,15 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
   const [viewFilter, setViewFilter] = useState<'all' | 'cloudflare' | 'pending'>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const perPage = 10;
+
+  const handleCopyDomain = (domain: DomainRecord) => {
+    navigator.clipboard.writeText(domain.domain);
+    setCopiedId(domain.id);
+    setTimeout(() => setCopiedId((curr) => (curr === domain.id ? null : curr)), 1800);
+  };
 
   const filtered = domains.filter((d) => {
     const matchesSearch =
@@ -319,15 +328,30 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
                   />
 
                   <div className="min-w-0">
-                    <a
-                      href={d.siteUrl || `https://${d.domain}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-sm font-bold text-blue-600 hover:text-blue-800 hover:underline underline-offset-2 inline-flex items-center gap-1 break-all"
-                    >
-                      <span>{d.domain}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
+                    <div className="inline-flex items-center gap-1.5 flex-wrap">
+                      <a
+                        href={d.siteUrl || `https://${d.domain}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sm font-bold text-blue-600 hover:text-blue-800 hover:underline underline-offset-2 inline-flex items-center gap-1 break-all"
+                      >
+                        <span>{d.domain}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyDomain(d)}
+                        title={`Copy ${d.domain}`}
+                        aria-label={`Copy ${d.domain}`}
+                        className="p-1 text-slate-400 hover:text-blue-600 rounded-md cursor-pointer"
+                      >
+                        {copiedId === d.id ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
 
                     <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
                       <span>{d.providerLabel}</span>

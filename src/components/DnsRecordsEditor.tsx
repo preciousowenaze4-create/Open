@@ -166,12 +166,16 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedDomainHeader, setCopiedDomainHeader] = useState(false);
   const [checkingAll, setCheckingAll] = useState(false);
   const [fetchingLive, setFetchingLive] = useState(false);
   const [liveChecks, setLiveChecks] = useState<Record<string, DnsRecordVerificationResult>>({});
   const [serverDesecReady, setServerDesecReady] = useState(false);
   const [serverDynv6Ready, setServerDynv6Ready] = useState(false);
   const autoFetchedDomainIdsRef = useRef<Set<string>>(new Set());
+  const autoPollRoundsRef = useRef(0);
+  const recordsRef = useRef<DnsRecordItem[]>([]);
+  recordsRef.current = records;
 
   const isDesecDomain = isDesecDomainClient(domain.domain);
   const isDynv6Domain = isDynv6DomainClient(domain.domain);
@@ -375,6 +379,7 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
     setNotice('');
     setParsedBatch([]);
     setRawPasteText('');
+    autoPollRoundsRef.current = 0;
     loadRecords();
 
     const supabase = getSupabaseClient();
@@ -393,6 +398,69 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
       supabase.removeChannel(channel);
     };
   }, [domain.id, loadRecords]);
+
+  // Real-time background DNS propagation tracker for pending records (max 6 rounds x 8s)
+  useEffect(() => {
+    const hasPending = records.some((r) => r.syncStatus !== 'propagated');
+    if (!hasPending || autoPollRoundsRef.current >= 6) return;
+
+    const timer = setTimeout(async () => {
+      autoPollRoundsRef.current += 1;
+      const pending = recordsRef.current.filter((r) => r.syncStatus !== 'propagated').slice(0, 6);
+      const supabase = getSupabaseClient();
+
+      for (const rec of pending) {
+        try {
+          const res = await verifyDnsRecordRealTime({
+            domain: domain.domain,
+            type: rec.type,
+            host: rec.host,
+            value: rec.value,
+          });
+
+          setLiveChecks((prev) => ({ ...prev, [rec.id]: res }));
+
+          const nextStatus: DnsRecordItem['syncStatus'] = res.livePropagated
+            ? 'propagated'
+            : rec.cloudflareRecordId
+              ? 'cloudflare_synced'
+              : 'saved';
+
+          if (supabase && nextStatus === 'propagated' && rec.syncStatus !== 'propagated') {
+            await supabase
+              .from('dns_records')
+              .update({
+                sync_status: 'propagated',
+                resolved_provider: res.resolvedProvider ?? null,
+                resolved_ips: res.targetIps ?? [],
+                reverse_ptr: res.reversePtr ?? null,
+                last_verified_at: res.checkedAt,
+              })
+              .eq('id', rec.id);
+          }
+
+          setRecords((prev) =>
+            prev.map((r) =>
+              r.id === rec.id
+                ? {
+                    ...r,
+                    syncStatus: nextStatus,
+                    resolvedProvider: res.resolvedProvider,
+                    resolvedIps: res.targetIps,
+                    reversePtr: res.reversePtr,
+                    lastVerifiedAt: res.checkedAt,
+                  }
+                : r
+            )
+          );
+        } catch {
+          // ignore transient DNS check timeouts during silent polling
+        }
+      }
+    }, 8000);
+
+    return () => clearTimeout(timer);
+  }, [domain.domain, records]);
 
   const handleParsePaste = (textToParse: string) => {
     setRawPasteText(textToParse);
@@ -518,6 +586,7 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
           type: norm.type,
           host: norm.host,
           value: norm.value,
+          previousValue: input.editRecord?.value,
           priority: norm.priority,
           dynv6Token: dynv6Token || undefined,
         });
@@ -721,6 +790,8 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
           domain: domain.domain,
           type: rec.type,
           host: rec.host,
+          value: rec.value,
+          priority: rec.priority,
           desecToken: desecToken || undefined,
         }).catch(() => {});
       }
@@ -730,6 +801,7 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
           domain: domain.domain,
           type: rec.type,
           host: rec.host,
+          value: rec.value,
           dynv6Token: dynv6Token || undefined,
         }).catch(() => {});
       }
@@ -837,6 +909,12 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
     setTimeout(() => setCopiedId(null), 1800);
   };
 
+  const handleCopyDomainHost = () => {
+    navigator.clipboard.writeText(domain.domain);
+    setCopiedDomainHeader(true);
+    setTimeout(() => setCopiedDomainHeader(false), 1800);
+  };
+
   const handleApplyPreset = async (preset: HostingPreset) => {
     setError('');
     setNotice('');
@@ -931,6 +1009,19 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={handleCopyDomainHost}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+            title={`Copy ${domain.domain}`}
+          >
+            {copiedDomainHeader ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-slate-600" />
+            )}
+            <span>{copiedDomainHeader ? 'Copied Domain' : 'Copy Domain'}</span>
+          </button>
           <button
             type="button"
             onClick={() => importLiveFetchedRecords(false, records)}

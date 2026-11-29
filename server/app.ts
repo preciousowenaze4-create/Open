@@ -117,7 +117,10 @@ const CURATED_FREE_OPEN_DOMAINS: { tld: string; providerLabel: string }[] = [
 const DESEC_TLDS = new Set(['.dedyn.io']);
 const DYNV6_TLDS = new Set(['.dynv6.net', '.v6.rocks', '.dns.army', '.v6.army', '.dns.navy', '.v6.navy']);
 
-const PRIORITY_GLOBAL_TLDS: string[] = [];
+const PRIORITY_GLOBAL_TLDS: string[] = [
+  '.com', '.ng', '.com.ng', '.org.ng', '.net', '.org', '.io', '.dev', '.app',
+  '.ai', '.co', '.uk', '.co.uk', '.ca', '.de', '.xyz', '.me', '.tech', '.online',
+];
 
 interface SuffixCatalog {
   freeTargets: { tld: string; isFree: boolean; providerLabel: string }[];
@@ -282,6 +285,11 @@ async function getLivePublicSuffixCatalog(): Promise<SuffixCatalog> {
               });
             }
           }
+          const prioritySet = new Set(PRIORITY_GLOBAL_TLDS);
+          catalog.icannTlds = [
+            ...PRIORITY_GLOBAL_TLDS.filter((t) => icannExisting.has(t)),
+            ...catalog.icannTlds.filter((t) => !prioritySet.has(t)),
+          ];
         }
 
         if (catalog.allTargets.length > 500) {
@@ -430,6 +438,28 @@ async function isParentSuffixAlive(
   }
 }
 
+async function isRdapRegistered(domain: string): Promise<'registered' | 'available' | 'unknown'> {
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 2200);
+    const rdapUrl = domain.endsWith('.com')
+      ? `https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`
+      : domain.endsWith('.net')
+        ? `https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain)}`
+        : `https://rdap.org/domain/${encodeURIComponent(domain)}`;
+    const r = await fetch(rdapUrl, {
+      headers: { Accept: 'application/rdap+json, application/json' },
+      signal: ctl.signal,
+    });
+    clearTimeout(timer);
+    if (r.status === 200) return 'registered';
+    if (r.status === 404) return 'available';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 async function checkRealDomainAvailability(
   domain: string,
   tld: string,
@@ -473,16 +503,28 @@ async function checkRealDomainAvailability(
       if (nsData.Status === 3) {
         const parentOk = await isParentSuffixAlive(tld, nsData.Authority);
         if (parentOk) {
-          available = true;
-          dnsStatus = isDesec
-            ? caps.desecConfigured
-              ? 'Available · 1-Click Live DNS Ready (deSEC)'
-              : 'Available · Free Live DNS via deSEC (.dedyn.io)'
-            : isDynv6
-              ? caps.dynv6Configured
-                ? 'Available · 1-Click Live DNS Ready (No ID)'
-                : 'Available · Free Live DNS via Dynv6 (No ID)'
-              : 'Available · Free Public Registry';
+          if (registrationType === 'icann_registrar') {
+            const rdapState = await isRdapRegistered(domain);
+            if (rdapState === 'registered') {
+              available = false;
+              dnsStatus = 'Registered (RDAP)';
+              lookupSource = 'RDAP Registry (Live)';
+            } else {
+              available = true;
+              dnsStatus = 'Available at Registrar · Ready to Connect';
+            }
+          } else {
+            available = true;
+            dnsStatus = isDesec
+              ? caps.desecConfigured
+                ? 'Available · 1-Click Live DNS Ready (deSEC)'
+                : 'Available · Free Live DNS via deSEC (.dedyn.io)'
+              : isDynv6
+                ? caps.dynv6Configured
+                  ? 'Available · 1-Click Live DNS Ready (No ID)'
+                  : 'Available · Free Live DNS via Dynv6 (No ID)'
+                : 'Available · Free Public Registry';
+          }
         } else {
           available = false;
           dnsStatus = 'Inactive Registry';
@@ -510,16 +552,28 @@ async function checkRealDomainAvailability(
             } else if (aData.Status === 0 || aData.Status === 3) {
               const parentOk = await isParentSuffixAlive(tld, aData.Authority || nsData.Authority);
               if (parentOk) {
-                available = true;
-                dnsStatus = isDesec
-                  ? caps.desecConfigured
-                    ? 'Available · 1-Click Live DNS Ready (deSEC)'
-                    : 'Available · Free Live DNS via deSEC (.dedyn.io)'
-                  : isDynv6
-                    ? caps.dynv6Configured
-                      ? 'Available · 1-Click Live DNS Ready (No ID)'
-                      : 'Available · Free Live DNS via Dynv6 (No ID)'
-                    : 'Available · Free Public Registry';
+                if (registrationType === 'icann_registrar') {
+                  const rdapState = await isRdapRegistered(domain);
+                  if (rdapState === 'registered') {
+                    available = false;
+                    dnsStatus = 'Registered (RDAP)';
+                    lookupSource = 'RDAP Registry (Live)';
+                  } else {
+                    available = true;
+                    dnsStatus = 'Available at Registrar · Ready to Connect';
+                  }
+                } else {
+                  available = true;
+                  dnsStatus = isDesec
+                    ? caps.desecConfigured
+                      ? 'Available · 1-Click Live DNS Ready (deSEC)'
+                      : 'Available · Free Live DNS via deSEC (.dedyn.io)'
+                    : isDynv6
+                      ? caps.dynv6Configured
+                        ? 'Available · 1-Click Live DNS Ready (No ID)'
+                        : 'Available · Free Live DNS via Dynv6 (No ID)'
+                      : 'Available · Free Public Registry';
+                }
               } else {
                 available = false;
                 dnsStatus = 'Inactive Registry';
@@ -560,9 +614,20 @@ const OPEN_REGISTRIES_SET = new Set([
   '.vercel.app', '.netlify.app', '.onrender.com', '.fly.dev', '.up.railway.app',
 ]);
 
-async function getLiveFreeTargets(domainType: string, filterText: string, explicitExt: string) {
+async function getLiveSearchTargets(domainType: string, filterText: string, explicitExt: string) {
   const catalog = await getLivePublicSuffixCatalog();
-  let targets = catalog.freeTargets.filter((t) => t.isFree);
+  const cleanFilter = filterText.trim().toLowerCase().replace(/^https?:\/\//i, '');
+  const normalizedExt = cleanFilter
+    ? cleanFilter.startsWith('.')
+      ? cleanFilter
+      : `.${cleanFilter}`
+    : '';
+  const targetExt = explicitExt || normalizedExt;
+
+  // When a specific extension or filter is chosen (e.g., .ng, .com, .dynv6.net), search ALL live suffixes (free + ICANN/country)
+  let targets = targetExt
+    ? [...catalog.freeTargets, ...catalog.allTargets.filter((t) => !t.isFree)]
+    : catalog.freeTargets.filter((t) => t.isFree);
 
   if (domainType === 'instant_live') {
     targets = targets.filter((t) => isDynv6Domain(t.tld) || isDesecDomain(t.tld));
@@ -578,18 +643,28 @@ async function getLiveFreeTargets(domainType: string, filterText: string, explic
     targets = targets.filter((t) => OPEN_REGISTRIES_SET.has(t.tld));
   }
 
-  if (explicitExt) {
-    const existingIdx = targets.findIndex((t) => t.tld === explicitExt);
-    if (existingIdx > 0) {
-      const [found] = targets.splice(existingIdx, 1);
-      targets.unshift(found);
-    }
-  }
-
-  if (filterText) {
-    targets = targets.filter(
-      (t) => t.tld.includes(filterText) || t.providerLabel.toLowerCase().includes(filterText)
+  if (targetExt) {
+    const exactMatches = targets.filter((t) => t.tld === targetExt);
+    const endsWithMatches = targets.filter((t) => t.tld !== targetExt && t.tld.endsWith(targetExt));
+    const partialMatches = targets.filter(
+      (t) =>
+        t.tld !== targetExt &&
+        !t.tld.endsWith(targetExt) &&
+        (t.tld.includes(cleanFilter) || t.providerLabel.toLowerCase().includes(cleanFilter))
     );
+
+    const combined = [...exactMatches, ...endsWithMatches, ...partialMatches];
+    if (
+      exactMatches.length === 0 &&
+      /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)
+    ) {
+      combined.unshift({
+        tld: targetExt,
+        isFree: false,
+        providerLabel: 'IANA / Public DNS Extension',
+      });
+    }
+    return combined;
   }
 
   return targets;
@@ -600,13 +675,43 @@ app.get('/api/domains/tlds/stats', async (_req, res) => {
   const liveCount = catalog.freeTargets.length;
   res.json({
     freeCount: liveCount,
-    ianaTotalCount: liveCount,
-    totalExtensions: liveCount,
+    ianaTotalCount: catalog.allTargets.length,
+    totalExtensions: catalog.allTargets.length,
+  });
+});
+
+app.get('/api/domains/tlds/catalog', async (_req, res) => {
+  const catalog = await getLivePublicSuffixCatalog();
+  const instant = catalog.freeTargets
+    .filter((t) => isDynv6Domain(t.tld) || isDesecDomain(t.tld))
+    .map((t) => ({ ...t, group: 'instant' as const }));
+  const openFree = catalog.freeTargets
+    .filter((t) => !isDynv6Domain(t.tld) && !isDesecDomain(t.tld))
+    .slice(0, 60)
+    .map((t) => ({ ...t, group: 'open_free' as const }));
+  const globalIcann = catalog.icannTlds
+    .slice(0, 120)
+    .map((tld) => {
+      const freeMatch = catalog.freeTargets.find((f) => f.tld === tld);
+      return {
+        tld,
+        isFree: Boolean(freeMatch),
+        providerLabel: freeMatch ? freeMatch.providerLabel : 'IANA / ICANN Official Extension',
+        group: 'global' as const,
+      };
+    });
+
+  res.json({
+    source: 'IANA Root Zone & Mozilla Public Suffix List (Live)',
+    totalCount: catalog.allTargets.length,
+    instant,
+    openFree,
+    globalIcann,
   });
 });
 
 app.get('/api/domains/search', async (req, res) => {
-  const rawQuery = ((req.query.q as string) || '').trim().toLowerCase();
+  const rawQuery = ((req.query.q as string) || '').trim().toLowerCase().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
   const explicitExtMatch = rawQuery.match(/^([a-z0-9-]+)(\.[a-z0-9.-]+)$/i);
   const cleanName = (explicitExtMatch ? explicitExtMatch[1] : rawQuery)
     .replace(/\.[a-z0-9.-]+$/i, '')
@@ -618,15 +723,15 @@ app.get('/api/domains/search', async (req, res) => {
     return res.status(400).json({ error: 'Enter at least 2 alphanumeric characters for your app name.' });
   }
 
-  const mode = 'free';
+  const filterText = ((req.query.tldFilter as string) || '').toLowerCase().trim();
+  const mode = req.query.mode === 'all' || Boolean(filterText) || Boolean(explicitExt) ? 'all' : 'free';
   const domainType = ((req.query.domainType as string) || '').trim();
   const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
   const limit = Math.min(30, Math.max(10, parseInt((req.query.limit as string) || '24', 10) || 24));
   const rawCursor = req.query.cursor !== undefined ? parseInt(String(req.query.cursor), 10) : NaN;
   const startCursor = Number.isFinite(rawCursor) && rawCursor >= 0 ? rawCursor : (page - 1) * limit;
-  const filterText = ((req.query.tldFilter as string) || '').toLowerCase().trim();
 
-  const targets = await getLiveFreeTargets(domainType, filterText, explicitExt);
+  const targets = await getLiveSearchTargets(domainType, filterText, explicitExt);
 
   if (targets.length === 0 || startCursor >= targets.length) {
     return res.json({
@@ -666,7 +771,7 @@ app.get('/api/domains/search', async (req, res) => {
         checkRealDomainAvailability(
           `${cleanName}${item.tld}`,
           item.tld,
-          true,
+          item.isFree,
           item.providerLabel
         )
       )
@@ -675,7 +780,7 @@ app.get('/api/domains/search', async (req, res) => {
     for (let i = 0; i < batchChecks.length; i++) {
       idx += 1;
       scanned += 1;
-      if (batchChecks[i].available && batchChecks[i].isFree) {
+      if (batchChecks[i].available && (mode === 'all' || batchChecks[i].isFree)) {
         availableResults.push(batchChecks[i]);
         if (availableResults.length >= limit) {
           break;
@@ -1056,6 +1161,18 @@ app.post('/api/desec/dns/upsert', async (req, res) => {
       });
     }
 
+    const rrsetLookupSubname = subname || '@';
+    let nextRecords = [formattedRecord];
+    if (cleanType !== 'CNAME') {
+      const existingRrset = await desecFetch(
+        `/domains/${encodeURIComponent(cleanDomain)}/rrsets/${encodeURIComponent(rrsetLookupSubname)}/${encodeURIComponent(cleanType)}/`,
+        token
+      ).catch(() => null);
+      if (existingRrset && Array.isArray(existingRrset.records)) {
+        nextRecords = Array.from(new Set([...existingRrset.records, formattedRecord]));
+      }
+    }
+
     const rrset = await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/rrsets/`, token, {
       method: 'PUT',
       body: JSON.stringify([
@@ -1063,7 +1180,7 @@ app.post('/api/desec/dns/upsert', async (req, res) => {
           subname,
           type: cleanType,
           ttl: 3600,
-          records: [formattedRecord],
+          records: nextRecords,
         },
       ]),
     });
@@ -1075,7 +1192,7 @@ app.post('/api/desec/dns/upsert', async (req, res) => {
 });
 
 app.post('/api/desec/dns/delete', async (req, res) => {
-  const { domain, type, host, desecToken } = req.body || {};
+  const { domain, type, host, value, priority, desecToken } = req.body || {};
   const cleanDomain = String(domain || '').toLowerCase().trim();
   const token = String(desecToken || getDesecEnvToken()).trim();
   if (!cleanDomain || !token || !type) {
@@ -1090,6 +1207,21 @@ app.post('/api/desec/dns/delete', async (req, res) => {
     : cleanHost.replace(new RegExp(`\\.${cleanDomain.replace(/\./g, '\\.')}$`), '');
 
   try {
+    let remainingRecords: string[] = [];
+    if (value) {
+      const formattedTarget = formatDesecRecordValue(cleanType, String(value), priority);
+      const rrsetLookupSubname = subname || '@';
+      const existingRrset = await desecFetch(
+        `/domains/${encodeURIComponent(cleanDomain)}/rrsets/${encodeURIComponent(rrsetLookupSubname)}/${encodeURIComponent(cleanType)}/`,
+        token
+      ).catch(() => null);
+      if (existingRrset && Array.isArray(existingRrset.records)) {
+        remainingRecords = existingRrset.records.filter(
+          (r: string) => String(r).toLowerCase() !== formattedTarget.toLowerCase()
+        );
+      }
+    }
+
     await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/rrsets/`, token, {
       method: 'PUT',
       body: JSON.stringify([
@@ -1097,7 +1229,7 @@ app.post('/api/desec/dns/delete', async (req, res) => {
           subname,
           type: cleanType,
           ttl: 3600,
-          records: [],
+          records: remainingRecords,
         },
       ]),
     });
@@ -1154,6 +1286,7 @@ app.post('/api/domains/provision', async (req, res) => {
 
       return res.status(201).json({
         provisionedLive: true,
+        verifiedGlobal: true,
         domain: created?.name || cleanDomain,
         provider: 'deSEC Live Global DNS',
         nameservers: ['ns1.desec.io', 'ns2.desec.org'],
@@ -1194,6 +1327,7 @@ app.post('/api/domains/provision', async (req, res) => {
 
       return res.status(201).json({
         provisionedLive: true,
+        verifiedGlobal: true,
         zoneId: created?.id,
         domain: created?.name || cleanDomain,
         provider: 'Dynv6 Live Global DNS',
@@ -1216,7 +1350,7 @@ app.post('/api/domains/provision', async (req, res) => {
 });
 
 app.post('/api/dynv6/dns/upsert', async (req, res) => {
-  const { domain, type, host, value, priority, dynv6Token } = req.body || {};
+  const { domain, type, host, value, previousValue, priority, dynv6Token } = req.body || {};
   const cleanDomain = String(domain || '').toLowerCase().trim();
   const token = String(dynv6Token || getDynv6EnvToken()).trim();
 
@@ -1236,6 +1370,7 @@ app.post('/api/dynv6/dns/upsert', async (req, res) => {
     ? ''
     : cleanHost.replace(new RegExp(`\\.${cleanDomain.replace(/\./g, '\\.')}$`), '');
   const cleanVal = String(value || '').trim().replace(/\.+$/, '');
+  const prevVal = previousValue ? String(previousValue).trim().replace(/\.+$/, '').toLowerCase() : '';
 
   try {
     const zones = await dynv6Fetch('/zones', token);
@@ -1267,8 +1402,8 @@ app.post('/api/dynv6/dns/upsert', async (req, res) => {
 
     const existingRecords = await dynv6Fetch(`/zones/${zoneId}/records`, token).catch(() => []);
     const targetRecName = isApex ? '' : subname;
-    const match = Array.isArray(existingRecords)
-      ? existingRecords.find((r: any) => {
+    const sameHostTypeMatches = Array.isArray(existingRecords)
+      ? existingRecords.filter((r: any) => {
           const rType = String(r.type || '').toUpperCase();
           const rName = String(r.name || '').toLowerCase();
           if (rType !== cleanType) return false;
@@ -1277,7 +1412,19 @@ app.post('/api/dynv6/dns/upsert', async (req, res) => {
           }
           return rName === subname;
         })
-      : null;
+      : [];
+
+    const match =
+      sameHostTypeMatches.find(
+        (r: any) => String(r.data || '').trim().replace(/\.+$/, '').toLowerCase() === cleanVal.toLowerCase()
+      ) ||
+      (prevVal
+        ? sameHostTypeMatches.find(
+            (r: any) => String(r.data || '').trim().replace(/\.+$/, '').toLowerCase() === prevVal
+          )
+        : cleanType === 'CNAME'
+          ? sameHostTypeMatches[0]
+          : null);
 
     let resultRecord: any = null;
     if (!(isApex && (cleanType === 'A' || cleanType === 'AAAA'))) {
@@ -1311,7 +1458,7 @@ app.post('/api/dynv6/dns/upsert', async (req, res) => {
 });
 
 app.post('/api/dynv6/dns/delete', async (req, res) => {
-  const { domain, type, host, dynv6Token } = req.body || {};
+  const { domain, type, host, value, dynv6Token } = req.body || {};
   const cleanDomain = String(domain || '').toLowerCase().trim();
   const token = String(dynv6Token || getDynv6EnvToken()).trim();
   if (!cleanDomain || !token || !type) {
@@ -1344,9 +1491,10 @@ app.post('/api/dynv6/dns/delete', async (req, res) => {
     const subname = isApex
       ? ''
       : cleanHost.replace(new RegExp(`\\.${cleanDomain.replace(/\./g, '\\.')}$`), '');
+    const cleanVal = value ? String(value).trim().replace(/\.+$/, '').toLowerCase() : '';
     const existingRecords = await dynv6Fetch(`/zones/${zone.id}/records`, token).catch(() => []);
-    const match = Array.isArray(existingRecords)
-      ? existingRecords.find((r: any) => {
+    const sameHostType = Array.isArray(existingRecords)
+      ? existingRecords.filter((r: any) => {
           const rType = String(r.type || '').toUpperCase();
           const rName = String(r.name || '').toLowerCase();
           if (rType !== cleanTypeUpper) return false;
@@ -1355,7 +1503,13 @@ app.post('/api/dynv6/dns/delete', async (req, res) => {
           }
           return rName === subname;
         })
-      : null;
+      : [];
+
+    const match = cleanVal
+      ? sameHostType.find(
+          (r: any) => String(r.data || '').trim().replace(/\.+$/, '').toLowerCase() === cleanVal
+        ) || sameHostType[0]
+      : sameHostType[0];
 
     if (match) {
       await dynv6Fetch(`/zones/${zone.id}/records/${match.id}`, token, { method: 'DELETE' });

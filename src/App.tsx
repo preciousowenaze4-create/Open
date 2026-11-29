@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   ensureSupabaseInitialized,
@@ -12,6 +12,8 @@ import {
 } from './supabase';
 import {
   buildWebsiteRealTime,
+  keepAliveAppRealTime,
+  liveDnsCheckRealTime,
   provisionLiveDomainRealTime,
   savePublishedSiteToSupabase,
 } from './utils/api';
@@ -298,6 +300,129 @@ function PortalAppContent() {
       supabase.removeChannel(channel);
     };
   }, [authReady, supabaseUser, loadUserWorkspace]);
+
+  const domainsRef = useRef<DomainRecord[]>(domains);
+  domainsRef.current = domains;
+
+  // Always-Active Keep-Alive: keeps backend, Supabase DB, Auth session & pending domains active on scroll/touch/visibility
+  useEffect(() => {
+    const uid = supabaseUser?.id || '';
+    if (!authReady) return;
+
+    let lastPingAt = 0;
+    let lastDomainCheckAt = 0;
+    let inFlight = false;
+
+    const runKeepAlive = async (reason: 'scroll' | 'interval' | 'resume') => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const throttleMs = reason === 'resume' ? 8000 : 18000;
+      if (inFlight || now - lastPingAt < throttleMs) return;
+
+      inFlight = true;
+      lastPingAt = now;
+      try {
+        await keepAliveAppRealTime();
+
+        const supabase = getSupabaseClient();
+        if (supabase && uid) {
+          await Promise.all([
+            supabase.auth.getSession().catch(() => null),
+            supabase
+              .from('domains')
+              .select('id', { count: 'exact', head: true })
+              .eq('user_id', uid)
+              .then(() => null, () => null),
+            supabase
+              .from('published_sites')
+              .select('domain', { count: 'exact', head: true })
+              .eq('user_id', uid)
+              .then(() => null, () => null),
+          ]);
+
+          if (reason === 'resume') {
+            loadUserWorkspace(uid).catch(() => {});
+          }
+
+          if (now - lastDomainCheckAt >= 45000) {
+            lastDomainCheckAt = now;
+            const pendingList = domainsRef.current
+              .filter((d) => d.status === 'pending_dns' || !d.nameservers || d.nameservers.length === 0)
+              .slice(0, 2);
+
+            for (const dom of pendingList) {
+              try {
+                const live = await liveDnsCheckRealTime(dom.domain);
+                const hasLiveSignals =
+                  (live.nameservers && live.nameservers.length > 0) ||
+                  (live.records && live.records.length > 0);
+                if (hasLiveSignals) {
+                  const updates: Record<string, any> = {
+                    status: dom.cloudflareZoneId ? 'cloudflare_connected' : 'active',
+                  };
+                  if (live.nameservers && live.nameservers.length > 0) {
+                    updates.nameservers = live.nameservers;
+                    updates.nameserver_mode = 'custom';
+                  }
+                  if (live.detectedProvider && !dom.cloudflareAccountLabel) {
+                    updates.cloudflare_account_label = live.detectedProvider;
+                  }
+                  const { data: updatedRow } = await supabase
+                    .from('domains')
+                    .update(updates)
+                    .eq('id', dom.id)
+                    .select('*')
+                    .single();
+                  if (updatedRow) {
+                    handleDomainUpdated(mapDomainRow(updatedRow));
+                  }
+                }
+              } catch {
+                // ignore background DNS transient check failures
+              }
+            }
+          }
+        }
+
+        window.dispatchEvent(new CustomEvent('openhost:wake'));
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const onScrollOrInteract = () => {
+      void runKeepAlive('scroll');
+    };
+    const onVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void runKeepAlive('resume');
+      }
+    };
+
+    void runKeepAlive('interval');
+    const heartbeatTimer = window.setInterval(() => {
+      void runKeepAlive('interval');
+    }, 45000);
+
+    window.addEventListener('scroll', onScrollOrInteract, { passive: true, capture: true });
+    window.addEventListener('wheel', onScrollOrInteract, { passive: true });
+    window.addEventListener('touchmove', onScrollOrInteract, { passive: true });
+    window.addEventListener('pointerdown', onScrollOrInteract, { passive: true });
+    window.addEventListener('keydown', onScrollOrInteract, { passive: true });
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+      window.removeEventListener('scroll', onScrollOrInteract, true);
+      window.removeEventListener('wheel', onScrollOrInteract);
+      window.removeEventListener('touchmove', onScrollOrInteract);
+      window.removeEventListener('pointerdown', onScrollOrInteract);
+      window.removeEventListener('keydown', onScrollOrInteract);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    };
+  }, [authReady, supabaseUser?.id, loadUserWorkspace]);
 
   const activeDomainObj = domains.find((d) => d.id === activeDomainId) || domains[0] || null;
 

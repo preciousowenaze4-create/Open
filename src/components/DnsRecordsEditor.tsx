@@ -394,12 +394,21 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
       )
       .subscribe();
 
+    const handleWake = () => {
+      autoPollRoundsRef.current = 0;
+      if (recordsRef.current.some((r) => r.syncStatus !== 'propagated')) {
+        loadRecords();
+      }
+    };
+    window.addEventListener('openhost:wake', handleWake);
+
     return () => {
+      window.removeEventListener('openhost:wake', handleWake);
       supabase.removeChannel(channel);
     };
   }, [domain.id, loadRecords]);
 
-  // Real-time background DNS propagation tracker for pending records (max 6 rounds x 8s)
+  // Real-time background DNS propagation tracker for pending records
   useEffect(() => {
     const hasPending = records.some((r) => r.syncStatus !== 'propagated');
     if (!hasPending || autoPollRoundsRef.current >= 6) return;

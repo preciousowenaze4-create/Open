@@ -3201,40 +3201,43 @@ function getSupabasePublicConfig() {
 }
 
 async function fetchPublishedSitePermanent(domainName: string): Promise<PublishedSite | null> {
-  if (publishedSites[domainName]) {
-    return publishedSites[domainName];
-  }
   const { supabaseUrl, supabaseAnonKey } = getSupabasePublicConfig();
-  if (!supabaseUrl || !supabaseAnonKey) return null;
-
-  try {
-    const resp = await fetch(
-      `${supabaseUrl}/rest/v1/published_sites?domain=eq.${encodeURIComponent(domainName)}&select=domain,title,html_content,visits,updated_at&limit=1`,
-      {
-        headers: {
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${supabaseAnonKey}`,
-          Accept: 'application/json',
-        },
+  if (supabaseUrl && supabaseAnonKey) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const resp = await fetch(
+        `${supabaseUrl}/rest/v1/published_sites?domain=eq.${encodeURIComponent(domainName)}&select=domain,title,html_content,visits,updated_at&limit=1`,
+        {
+          headers: {
+            apikey: supabaseAnonKey,
+            Authorization: `Bearer ${supabaseAnonKey}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timer);
+      if (resp.ok) {
+        const rows = (await resp.json()) as any[];
+        if (Array.isArray(rows) && rows[0]?.html_content) {
+          const site: PublishedSite = {
+            domain: String(rows[0].domain || domainName).toLowerCase(),
+            title: String(rows[0].title || domainName),
+            htmlContent: String(rows[0].html_content),
+            updatedAt: String(rows[0].updated_at || new Date().toISOString()),
+            visits: typeof rows[0].visits === 'number' ? rows[0].visits : 0,
+          };
+          publishedSites[domainName] = site;
+          return site;
+        }
       }
-    );
-    if (!resp.ok) return null;
-    const rows = (await resp.json()) as any[];
-    if (Array.isArray(rows) && rows[0]?.html_content) {
-      const site: PublishedSite = {
-        domain: String(rows[0].domain || domainName).toLowerCase(),
-        title: String(rows[0].title || domainName),
-        htmlContent: String(rows[0].html_content),
-        updatedAt: String(rows[0].updated_at || new Date().toISOString()),
-        visits: typeof rows[0].visits === 'number' ? rows[0].visits : 0,
-      };
-      publishedSites[domainName] = site;
-      return site;
+    } catch {
+      // Fall back to in-memory/tmp cache below if Supabase times out or is temporarily unreachable
     }
-  } catch {
-    // Ignore fallback errors
   }
-  return null;
+
+  return publishedSites[domainName] || null;
 }
 
 app.get('/api/public-config', (_req, res) => {
@@ -3281,9 +3284,50 @@ app.get('/', async (req, res, next) => {
   return next();
 });
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (req, res) => {
+  const { supabaseUrl, supabaseAnonKey } = getSupabasePublicConfig();
+  let supabaseActive = false;
+
+  if (supabaseUrl && supabaseAnonKey && (req.query.keepalive === '1' || req.query.db === '1')) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2000);
+      let sbResp = await fetch(
+        `${supabaseUrl}/rest/v1/published_sites?select=domain&limit=1`,
+        {
+          headers: {
+            apikey: supabaseAnonKey,
+            Authorization: `Bearer ${supabaseAnonKey}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      );
+      if (!sbResp.ok) {
+        sbResp = await fetch(
+          `${supabaseUrl}/rest/v1/domain_extensions?select=tld&limit=1`,
+          {
+            headers: {
+              apikey: supabaseAnonKey,
+              Authorization: `Bearer ${supabaseAnonKey}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          }
+        );
+      }
+      clearTimeout(timer);
+      supabaseActive = sbResp.ok;
+    } catch {
+      supabaseActive = false;
+    }
+  }
+
   res.json({
     ok: true,
+    active: true,
+    supabaseConfigured: Boolean(supabaseUrl && supabaseAnonKey),
+    supabaseActive,
     timestamp: new Date().toISOString(),
     runtime: 'node',
     vercel: Boolean(process.env.VERCEL),

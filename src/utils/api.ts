@@ -1563,5 +1563,23 @@ export function getExtensionRegistrationGuide(
   };
 }
 
+export async function keepAliveAppRealTime(): Promise<{
+  ok: boolean;
+  supabaseActive?: boolean;
+}> {
+  try {
+    return await fetchJson(`/api/health?keepalive=1&_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+      },
+    });
+  } catch {
+    return { ok: false, supabaseActive: false };
+  }
+}
+
+
 
 

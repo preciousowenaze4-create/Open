@@ -54,6 +54,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+  const loadMoreTriggerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void desecToken;
@@ -62,9 +63,45 @@ export const SearchView: React.FC<SearchViewProps> = ({
     void onSaveDynv6Token;
 
     let active = true;
-    getTldCatalogRealTime()
-      .then((res) => {
-        if (active) setCatalog(res);
+    Promise.all([
+      getTldCatalogRealTime(),
+      (async () => {
+        try {
+          const sb = getSupabaseClient();
+          if (!sb) return [];
+          const { data } = await sb
+            .from('domain_extensions')
+            .select('tld,provider_label,is_free')
+            .limit(100);
+          return Array.isArray(data) ? data : [];
+        } catch {
+          return [];
+        }
+      })(),
+    ])
+      .then(([res, dbExts]) => {
+        if (!active) return;
+        if (dbExts.length > 0) {
+          const known = new Set([
+            ...res.instant.map((i) => i.tld),
+            ...res.openFree.map((i) => i.tld),
+            ...res.globalIcann.map((i) => i.tld),
+          ]);
+          const extras = dbExts
+            .filter((row: any) => typeof row.tld === 'string' && !known.has(row.tld))
+            .map((row: any) => ({
+              tld: String(row.tld),
+              isFree: Boolean(row.is_free),
+              providerLabel: String(row.provider_label || 'OpenWorld Registry'),
+              group: 'open_free' as const,
+            }));
+          setCatalog({
+            ...res,
+            openFree: [...res.openFree, ...extras],
+          });
+        } else {
+          setCatalog(res);
+        }
       })
       .catch(() => {});
     return () => {
@@ -202,10 +239,27 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const handleLoadMore = () => {
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
     const basePart = clean.split('.')[0] || '';
-    if (basePart.length >= 2 && hasMore && !loadingMore) {
+    if (basePart.length >= 2 && hasMore && !loadingMore && !loading) {
       runSearch(clean, effectiveMode, page + 1, nextCursor, normalizedFilter, true);
     }
   };
+
+  // Auto-continue loading available domains whenever user scrolls near bottom
+  useEffect(() => {
+    const target = loadMoreTriggerRef.current;
+    if (!target || !hasMore || loadingMore || loading) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          handleLoadMore();
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, loadingMore, loading, nextCursor, page, appName, effectiveMode, normalizedFilter]);
 
   const handleCopyDomain = (domainName: string) => {
     navigator.clipboard.writeText(domainName);
@@ -512,7 +566,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           })}
 
           {hasMore && (
-            <div className="p-4 bg-slate-50 text-center">
+            <div ref={loadMoreTriggerRef} className="p-4 bg-slate-50 text-center">
               <button
                 type="button"
                 onClick={handleLoadMore}

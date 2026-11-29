@@ -120,7 +120,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   const handleAutoFetchDns = async (overrideDomain?: string) => {
     const target = cleanDomainHost(overrideDomain ?? activeDomainName);
     if (!target || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(target)) {
-      setError('Enter or paste a valid domain name (e.g. myapp.dynv6.net, app.qzz.io, or example.com).');
+      setError('Enter or paste a valid domain name (e.g. yourdomain.tld).');
       return;
     }
 

@@ -942,25 +942,42 @@ export async function verifyNameserversRealTime(payload: {
     if (payload.apiToken) throw err;
 
     const validNs = payload.nameservers
-      .map((n) => n.trim().toLowerCase().replace(/\.$/, ''))
+      .map((n) => n.trim().toLowerCase().replace(/\.+$/, ''))
       .filter(Boolean);
 
     if (validNs.length === 0) {
-      throw new Error('Enter at least one valid nameserver hostname.');
+      throw new Error('Enter at least one valid nameserver hostname assigned by your DNS provider.');
     }
 
     const nsChecks = await Promise.all(
       validNs.map(async (ns) => {
         try {
-          const r = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=A`);
-          const data = await r.json();
-          const ips = (data.Answer || []).map((a: any) => String(a.data));
+          const [aRes, aaaaRes, cfRes] = await Promise.allSettled([
+            fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=A`).then((r) => r.json()),
+            fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=AAAA`).then((r) => r.json()),
+            fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(ns)}&type=A`, {
+              headers: { accept: 'application/dns-json' },
+            }).then((r) => r.json()),
+          ]);
+          const ips: string[] = [];
+          for (const res of [aRes, aaaaRes, cfRes]) {
+            if (res.status === 'fulfilled' && res.value?.Answer) {
+              for (const ans of res.value.Answer) {
+                const ip = String(ans.data || '').trim();
+                if (ip && !ips.includes(ip)) ips.push(ip);
+              }
+            }
+          }
+          const parts = ns.split('.').filter(Boolean);
+          const inferredProvider = ns.endsWith('.ns.cloudflare.com')
+            ? 'Cloudflare DNS'
+            : payload.providerName || (parts.length >= 2 ? `Custom DNS (${parts.slice(-2).join('.')})` : 'Custom DNS');
           return {
             nameserver: ns,
-            reachable: ips.length > 0 || data.Status === 0,
-            ips,
+            reachable: ips.length > 0,
+            ips: ips.slice(0, 3),
             isCloudflare: ns.endsWith('.ns.cloudflare.com'),
-            provider: ns.endsWith('.ns.cloudflare.com') ? 'Cloudflare DNS' : payload.providerName || 'Custom DNS',
+            provider: inferredProvider,
           };
         } catch {
           return {

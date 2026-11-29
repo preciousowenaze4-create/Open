@@ -243,6 +243,8 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
 }) => {
   const [mode, setMode] = useState<'default' | 'custom'>('default');
   const [nsList, setNsList] = useState<string[]>(['', '', '', '', '']);
+  const [visibleNsCount, setVisibleNsCount] = useState<number>(2);
+  const [isEditingCustomNs, setIsEditingCustomNs] = useState<boolean>(false);
   const [providerName, setProviderName] = useState('');
   const [saving, setSaving] = useState(false);
   const [detectingNs, setDetectingNs] = useState(false);
@@ -266,6 +268,8 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
       existing[3] || '',
       existing[4] || '',
     ]);
+    setVisibleNsCount(Math.max(2, Math.min(5, existing.length || 2)));
+    setIsEditingCustomNs(savedMode === 'custom' && existing.length === 0);
     setProviderName(activeDomain.cloudflareAccountLabel || guessProviderClient(existing));
     setVerification(null);
     setError('');
@@ -298,20 +302,18 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
           ? res.nameservers
           : res.parentNameservers && res.parentNameservers.length > 0
             ? res.parentNameservers
-            : isDynv6DomainClient(activeDomain.domain)
-              ? ['ns1.dynv6.com', 'ns2.dynv6.com']
-              : isDesecDomainClient(activeDomain.domain)
-                ? ['ns1.desec.io', 'ns2.desec.org']
-                : [];
+            : [];
 
       if (foundNs.length === 0) {
         setError(
-          `No live nameservers are delegated yet for ${activeDomain.domain}. Paste nameservers from Cloudflare, Vercel, or your registrar below.`
+          `No live nameservers are delegated yet for ${activeDomain.domain}. Paste the nameservers provided by your DNS or hosting provider below.`
         );
         return;
       }
 
       setMode('custom');
+      setIsEditingCustomNs(true);
+      setVisibleNsCount(Math.max(2, Math.min(5, foundNs.length)));
       setNsList([
         foundNs[0] || '',
         foundNs[1] || '',
@@ -319,8 +321,10 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
         foundNs[3] || '',
         foundNs[4] || '',
       ]);
-      if (res.detectedProvider) {
+      if (res.detectedProvider && res.detectedProvider !== 'External DNS Provider') {
         setProviderName(res.detectedProvider);
+      } else {
+        setProviderName(guessProviderClient(foundNs));
       }
     } catch (err: any) {
       setError(err?.message || 'Could not detect live nameservers right now.');
@@ -336,58 +340,112 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     if (isDesecDomainClient(dom.domain)) {
       return { ns: ['ns1.desec.io', 'ns2.desec.org'], label: 'deSEC Managed DNS' };
     }
-    return { ns: dom.nameservers || [], label: dom.providerLabel || 'Registry Default DNS' };
+    return { ns: [], label: dom.providerLabel || 'OpenHost Default DNS' };
+  };
+
+  const applyDefaultNameservers = async (dom: DomainRecord) => {
+    setError('');
+    setSaving(true);
+    const defaults = getDefaultProviderNameservers(dom);
+    try {
+      // Only update nameserver mode on domains; never modify or delete saved dns_records
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { data: updatedRow, error: dbErr } = await supabase
+          .from('domains')
+          .update({
+            nameserver_mode: 'default',
+            nameservers: defaults.ns,
+            cloudflare_account_label: defaults.label,
+            status: dom.cloudflareZoneId ? 'cloudflare_connected' : 'active',
+            cloudflare_status: 'default',
+          })
+          .eq('id', dom.id)
+          .select('*')
+          .single();
+
+        if (dbErr) throw dbErr;
+        if (updatedRow) onDomainUpdated(mapDomainRow(updatedRow));
+      }
+
+      setIsEditingCustomNs(false);
+      setVerification({
+        verified: true,
+        domain: dom.domain,
+        mode: 'default',
+        nameservers: defaults.ns,
+        nsChecks: [],
+        detectedProvider: defaults.label,
+        liveDomainNs: defaults.ns,
+        liveMatched: defaults.ns.length > 0,
+        usesCloudflareNs: false,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Could not switch to default nameservers.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSelectDefaultMode = () => {
+    if (!activeDomain) return;
+    const wasCustom = mode === 'custom' || activeDomain.nameserverMode === 'custom';
+    setMode('default');
+    setIsEditingCustomNs(false);
+    setError('');
+    if (wasCustom) {
+      void applyDefaultNameservers(activeDomain);
+    }
+  };
+
+  const handleSelectCustomMode = () => {
+    setMode('custom');
+    setIsEditingCustomNs(true);
+    setError('');
   };
 
   const handleConfirmNameservers = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeDomain) return;
 
+    if (mode === 'default') {
+      await applyDefaultNameservers(activeDomain);
+      return;
+    }
+
     setError('');
     setVerification(null);
     setSaving(true);
 
-    const defaults = getDefaultProviderNameservers(activeDomain);
-    const payloadNs =
-      mode === 'default'
-        ? defaults.ns
-        : nsList.map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 5);
-
+    const payloadNs = nsList.map((s) => s.trim().toLowerCase().replace(/\.+$/, '')).filter(Boolean).slice(0, 5);
     const finalProviderName =
-      mode === 'default'
-        ? defaults.label
-        : (providerName.trim() || guessProviderClient(payloadNs) || 'Custom DNS Provider').slice(0, 120);
+      (providerName.trim() || guessProviderClient(payloadNs) || 'Custom DNS Provider').slice(0, 120);
 
     try {
-      let verifiedResult: NameserverVerificationResult | null = null;
-
-      if (mode === 'custom') {
-        verifiedResult = await verifyNameserversRealTime({
-          domain: activeDomain.domain,
-          mode: 'custom',
-          nameservers: payloadNs,
-          providerName: finalProviderName,
-          apiToken: sessionToken || undefined,
-        });
-        setVerification(verifiedResult);
-      }
+      const verifiedResult = await verifyNameserversRealTime({
+        domain: activeDomain.domain,
+        mode: 'custom',
+        nameservers: payloadNs,
+        providerName: finalProviderName,
+        apiToken: sessionToken || undefined,
+      });
 
       const isCf =
-        mode === 'custom' &&
-        (verifiedResult?.usesCloudflareNs ||
-          payloadNs.some((n) => n.endsWith('.ns.cloudflare.com')));
+        verifiedResult.usesCloudflareNs ||
+        payloadNs.some((n) => n.endsWith('.ns.cloudflare.com'));
+
+      // Only update domains metadata; never wipe or alter saved dns_records
       const supabase = getSupabaseClient();
       if (supabase) {
         const { data: updatedRow, error: dbErr } = await supabase
           .from('domains')
           .update({
-            nameserver_mode: mode,
-            nameservers: mode === 'custom' ? payloadNs : defaults.ns,
-            cloudflare_account_label: verifiedResult?.detectedProvider || finalProviderName,
+            nameserver_mode: 'custom',
+            nameservers: payloadNs,
+            cloudflare_account_label: verifiedResult.detectedProvider || finalProviderName,
             status: isCf || activeDomain.cloudflareZoneId ? 'cloudflare_connected' : 'active',
-            cloudflare_status:
-              verifiedResult?.cloudflareZone?.status ||
-              (mode === 'custom' ? 'nameservers_verified' : 'default'),
+            cloudflare_status: verifiedResult.cloudflareZone?.status || 'nameservers_verified',
           })
           .eq('id', activeDomain.id)
           .select('*')
@@ -397,28 +455,26 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
         if (updatedRow) onDomainUpdated(mapDomainRow(updatedRow));
       }
 
-      if (mode === 'default') {
-        setVerification({
-          verified: true,
-          domain: activeDomain.domain,
-          mode: 'default',
-          nameservers: defaults.ns,
-          nsChecks: [],
-          detectedProvider: defaults.label,
-          liveDomainNs: defaults.ns,
-          liveMatched: defaults.ns.length > 0,
-          usesCloudflareNs: false,
-          checkedAt: new Date().toISOString(),
-        });
-      }
+      setNsList([
+        payloadNs[0] || '',
+        payloadNs[1] || '',
+        payloadNs[2] || '',
+        payloadNs[3] || '',
+        payloadNs[4] || '',
+      ]);
+      setVisibleNsCount(Math.max(2, Math.min(5, payloadNs.length || 2)));
+      setVerification(verifiedResult);
+      // Automatically collapse the custom nameserver input lines once connected & verified
+      setIsEditingCustomNs(false);
     } catch (err: any) {
-      setError(err.message || 'Could not update nameservers.');
+      setError(err.message || 'Could not verify and connect these nameservers.');
     } finally {
       setSaving(false);
     }
   };
 
   const detectedPreview = guessProviderClient(nsList);
+  const savedCustomNs = nsList.map((s) => s.trim()).filter(Boolean);
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -453,7 +509,7 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900">Nameservers</h1>
             <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-              You can change where your domain points to here. Please be aware changes can take up to 24 hours to propagate.
+              Point your domain to OpenHost default DNS or enter the authoritative nameservers given to you by any external DNS or hosting provider. Switching nameserver mode does not delete your saved DNS records.
             </p>
           </div>
 
@@ -513,9 +569,11 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-2.5 text-xs">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="font-bold text-emerald-900 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
-                    {verification.detectedProvider} verified and saved for {verification.domain}
+                    {verification.mode === 'default'
+                      ? `Default nameservers active for ${verification.domain} — existing DNS records preserved`
+                      : `${verification.detectedProvider} connected & verified for ${verification.domain}`}
                   </span>
                 </span>
                 {verification.usesCloudflareNs && (
@@ -557,22 +615,30 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
 
           <form onSubmit={handleConfirmNameservers} className="space-y-4">
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-200">
-              <label className="flex items-center gap-3.5 p-5 cursor-pointer hover:bg-slate-50/70 transition-colors">
-                <input
-                  type="radio"
-                  name="nsMode"
-                  checked={mode === 'default'}
-                  onChange={() => setMode('default')}
-                  className="w-4 h-4 text-blue-600 accent-blue-600 cursor-pointer"
-                />
-                <div>
-                  <span className="text-sm font-semibold text-slate-900 block">
-                    Use default nameservers
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    Manage {activeDomain.domain} with OpenHost default DNS servers
-                  </span>
+              <label className="flex items-center justify-between gap-3.5 p-5 cursor-pointer hover:bg-slate-50/70 transition-colors">
+                <div className="flex items-center gap-3.5">
+                  <input
+                    type="radio"
+                    name="nsMode"
+                    checked={mode === 'default'}
+                    onChange={handleSelectDefaultMode}
+                    className="w-4 h-4 text-blue-600 accent-blue-600 cursor-pointer"
+                  />
+                  <div>
+                    <span className="text-sm font-semibold text-slate-900 block">
+                      Use default nameservers
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      Manage {activeDomain.domain} with OpenHost default DNS servers (keeps your DNS records intact)
+                    </span>
+                  </div>
                 </div>
+                {mode === 'default' && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 shrink-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>Default Active</span>
+                  </span>
+                )}
               </label>
 
               <div className="p-5 space-y-4">
@@ -582,32 +648,66 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
                       type="radio"
                       name="nsMode"
                       checked={mode === 'custom'}
-                      onChange={() => setMode('custom')}
+                      onChange={handleSelectCustomMode}
                       className="w-4 h-4 text-blue-600 accent-blue-600 cursor-pointer"
                     />
                     <div>
                       <span className="text-sm font-semibold text-slate-900 block">
-                        Use custom nameservers (enter below)
+                        Use custom nameservers
                       </span>
                       <span className="text-xs text-slate-500">
-                        Enter nameservers from Cloudflare, Vercel, Netlify, or any DNS host
+                        Paste the authoritative nameservers provided by your DNS or hosting provider
                       </span>
                     </div>
                   </label>
-                  <button
-                    type="button"
-                    onClick={handleAutoDetectNameservers}
-                    disabled={detectingNs}
-                    className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${detectingNs ? 'animate-spin' : ''}`} />
-                    <span>{detectingNs ? 'Detecting...' : 'Auto-Fetch Live NS'}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {mode === 'custom' && !isEditingCustomNs && savedCustomNs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingCustomNs(true)}
+                        className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer"
+                      >
+                        Edit Nameservers
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleAutoDetectNameservers}
+                      disabled={detectingNs}
+                      className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${detectingNs ? 'animate-spin' : ''}`} />
+                      <span>{detectingNs ? 'Detecting...' : 'Auto-Fetch Live NS'}</span>
+                    </button>
+                  </div>
                 </div>
 
-                {mode === 'custom' && (
+                {mode === 'custom' && !isEditingCustomNs && savedCustomNs.length > 0 && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1 text-xs">
+                      <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          {providerName || guessProviderClient(savedCustomNs) || 'Custom DNS Provider'} Connected
+                        </span>
+                      </div>
+                      <div className="text-slate-600 font-mono text-[11px] break-all">
+                        {savedCustomNs.join(' · ')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingCustomNs(true)}
+                      className="text-xs font-semibold text-blue-600 hover:underline self-start sm:self-center shrink-0 cursor-pointer"
+                    >
+                      Change
+                    </button>
+                  </div>
+                )}
+
+                {mode === 'custom' && isEditingCustomNs && (
                   <div className="space-y-3.5 pt-2">
-                    {[0, 1, 2, 3, 4].map((idx) => (
+                    {Array.from({ length: visibleNsCount }).map((_, idx) => (
                       <div key={idx}>
                         <label className="block text-sm font-medium text-slate-700 mb-1.5">
                           Nameserver {idx + 1}
@@ -616,17 +716,22 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
                           type="text"
                           value={nsList[idx] || ''}
                           onChange={(e) => handleUpdateNs(idx, e.target.value)}
-                          placeholder={
-                            idx === 0
-                              ? 'e.g. courtney.ns.cloudflare.com or ns1.vercel-dns.com'
-                              : idx === 1
-                                ? 'e.g. dion.ns.cloudflare.com or ns2.vercel-dns.com'
-                                : ''
-                          }
+                          placeholder="Paste nameserver hostname assigned by your provider"
                           className="w-full bg-white border border-slate-300 focus:border-blue-600 rounded-xl px-4 py-3 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                         />
                       </div>
                     ))}
+
+                    {visibleNsCount < 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleNsCount((c) => Math.min(5, c + 1))}
+                        className="text-xs font-semibold text-blue-600 hover:text-blue-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Nameserver {visibleNsCount + 1}</span>
+                      </button>
+                    )}
 
                     <div className="pt-1">
                       <div className="flex items-center justify-between mb-1.5 gap-2">
@@ -644,7 +749,7 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
                         maxLength={120}
                         value={providerName}
                         onChange={(e) => setProviderName(e.target.value)}
-                        placeholder="Auto-detected from nameserver or type your label..."
+                        placeholder="Auto-detected from nameserver or enter provider label..."
                         className="w-full bg-slate-50 focus:bg-white border border-slate-300 focus:border-blue-600 rounded-xl px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                       />
                     </div>
@@ -654,14 +759,26 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-6 py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-sm rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer"
-              >
-                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{saving ? 'Verifying & Saving...' : 'Change Nameservers'}</span>
-              </button>
+              {(mode === 'default' || isEditingCustomNs || savedCustomNs.length === 0) && (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {saving ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {saving
+                      ? 'Verifying & Connecting...'
+                      : mode === 'custom'
+                        ? 'Verify & Connect Nameservers'
+                        : 'Save Default Nameservers'}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -669,7 +786,7 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
                 className="px-5 py-3 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-semibold text-sm rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer"
               >
                 <Cloud className="w-4 h-4 text-amber-500 fill-amber-500" />
-                <span>Connect API / Zone</span>
+                <span>Connect Provider / Auto-Fetch</span>
               </button>
             </div>
           </form>

@@ -47,35 +47,35 @@ interface DnsRecordsEditorProps {
 function getValuePlaceholder(type: string): string {
   switch (type.toUpperCase()) {
     case 'A':
-      return 'e.g. 216.198.79.1 or 76.76.21.21';
+      return 'IPv4 address from your host (e.g. 216.198.79.1)';
     case 'AAAA':
-      return 'e.g. 2606:4700:4700::1111';
+      return 'IPv6 address from your host';
     case 'CNAME':
-      return 'e.g. cname.vercel-dns.com';
+      return 'Target hostname from your hosting provider';
     case 'MX':
-      return 'e.g. mx1.improvmx.com or aspmx.l.google.com';
+      return 'Mail server hostname from your email host';
     case 'NS':
-      return 'e.g. ns1.vercel-dns.com';
+      return 'Authoritative nameserver hostname from your provider';
     case 'TXT':
     case 'SPF':
-      return 'e.g. vc-domain-verify=... or v=spf1 include:_spf.google.com ~all';
+      return 'Verification token or SPF/TXT string';
     case 'SRV':
-      return 'e.g. 10 5060 sipserver.example.com';
+      return 'Priority Weight Port Target (e.g. 10 5 5060 target.tld)';
     case 'CAA':
-      return 'e.g. 0 issue "letsencrypt.org"';
+      return '0 issue "letsencrypt.org"';
     case 'PTR':
-      return 'e.g. host.example.com';
+      return 'Canonical target hostname';
     case 'HTTPS':
     case 'SVCB':
-      return 'e.g. 1 . alpn="h2,h3"';
+      return '1 . alpn="h2,h3"';
     case 'TLSA':
-      return 'e.g. 3 1 1 abc123def456...';
+      return '3 1 1 <hex certificate hash>';
     case 'SSHFP':
-      return 'e.g. 4 2 123456789abcdef...';
+      return '4 2 <hex fingerprint>';
     case 'DS':
-      return 'e.g. 12345 13 2 1234567890ABCDEF...';
+      return 'KeyTag Algorithm DigestType Digest';
     case 'URI':
-      return 'e.g. 1 "https://example.com"';
+      return 'Priority Weight "https://target-url"';
     default:
       return `Enter ${type} record value / data...`;
   }

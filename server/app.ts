@@ -2390,7 +2390,7 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
   const cleanDomain = cleanDomainInput(domain);
 
   if (!cleanDomain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cleanDomain)) {
-    return res.status(400).json({ error: 'Enter a valid domain name (e.g. myapp.dynv6.net, app.qzz.io, or example.com).' });
+    return res.status(400).json({ error: 'Enter a valid domain name (e.g. yourapp.tld).' });
   }
 
   try {
@@ -2741,7 +2741,7 @@ app.post('/api/dns/verify-nameservers', async (req, res) => {
     : [];
 
   if (mode === 'custom' && cleanedNs.length < 1) {
-    return res.status(400).json({ error: 'Enter at least one valid nameserver hostname (e.g. ns1.vercel-dns.com or courtney.ns.cloudflare.com).' });
+    return res.status(400).json({ error: 'Enter at least one valid nameserver hostname assigned by your DNS or hosting provider.' });
   }
 
   const hostPattern = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
@@ -2752,17 +2752,43 @@ app.post('/api/dns/verify-nameservers', async (req, res) => {
   }
 
   try {
+    const queryNsIps = async (ns: string): Promise<{ reachable: boolean; ips: string[] }> => {
+      const queries = await Promise.allSettled([
+        fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=A`).then((r) => r.json()),
+        fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=AAAA`).then((r) => r.json()),
+        fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(ns)}&type=A`, {
+          headers: { accept: 'application/dns-json' },
+        }).then((r) => r.json()),
+      ]);
+      const ips: string[] = [];
+      let statusZeroWithAnswer = false;
+      for (const q of queries) {
+        if (q.status === 'fulfilled' && q.value) {
+          const data = q.value as { Status?: number; Answer?: { data?: string }[] };
+          const ansIps = (data.Answer || []).map((a) => String(a.data || '').trim()).filter(Boolean);
+          for (const ip of ansIps) {
+            if (!ips.includes(ip)) ips.push(ip);
+          }
+          if (data.Status === 0 && ansIps.length > 0) {
+            statusZeroWithAnswer = true;
+          }
+        }
+      }
+      return {
+        reachable: statusZeroWithAnswer || ips.length > 0,
+        ips: ips.slice(0, 3),
+      };
+    };
+
     const nsChecks = await Promise.all(
       cleanedNs.map(async (ns) => {
         const provider = detectDnsProvider(ns);
         try {
-          const r = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=A`);
-          const data = (await r.json()) as { Status: number; Answer?: { data: string }[] };
-          const ips = (data.Answer || []).map((a) => a.data).filter(Boolean);
+          const resLookup = await queryNsIps(ns);
           return {
             nameserver: ns,
-            reachable: data.Status === 0 && ips.length > 0,
-            ips: ips.slice(0, 2),
+            reachable: resLookup.reachable,
+            ips: resLookup.ips,
             isCloudflare: ns.endsWith('.ns.cloudflare.com'),
             provider,
           };

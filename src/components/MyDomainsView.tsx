@@ -367,15 +367,37 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
 
                   <div className="min-w-0">
                     <div className="inline-flex items-center gap-1.5 flex-wrap">
-                      <a
-                        href={d.siteUrl || `https://${d.domain}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-sm font-bold text-blue-600 hover:text-blue-800 hover:underline underline-offset-2 inline-flex items-center gap-1 break-all"
-                      >
-                        <span>{d.domain}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
+                      {d.siteUrl ? (
+                        <a
+                          href={d.siteUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-sm font-bold text-blue-600 hover:text-blue-800 hover:underline underline-offset-2 inline-flex items-center gap-1 break-all"
+                        >
+                          <span>{d.domain}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSelectDomainAction(d, 'manage_domain')}
+                          className="text-sm font-bold text-blue-600 hover:text-blue-800 hover:underline underline-offset-2 inline-flex items-center gap-1 break-all text-left cursor-pointer"
+                        >
+                          <span>{d.domain}</span>
+                        </button>
+                      )}
+                      {d.vercelVerified && (
+                        <a
+                          href={`https://${d.domain}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Visit live https://${d.domain}`}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline inline-flex items-center gap-0.5"
+                        >
+                          <span>Live</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleCopyDomain(d)}

@@ -12,7 +12,6 @@ import {
   Check,
   ArrowRight,
   Loader2,
-  ExternalLink,
   Zap,
   Copy,
   ChevronDown,
@@ -63,45 +62,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
     void onSaveDynv6Token;
 
     let active = true;
-    Promise.all([
-      getTldCatalogRealTime(),
-      (async () => {
-        try {
-          const sb = getSupabaseClient();
-          if (!sb) return [];
-          const { data } = await sb
-            .from('domain_extensions')
-            .select('tld,provider_label,is_free')
-            .limit(100);
-          return Array.isArray(data) ? data : [];
-        } catch {
-          return [];
-        }
-      })(),
-    ])
-      .then(([res, dbExts]) => {
+    getTldCatalogRealTime()
+      .then((res) => {
         if (!active) return;
-        if (dbExts.length > 0) {
-          const known = new Set([
-            ...res.instant.map((i) => i.tld),
-            ...res.openFree.map((i) => i.tld),
-            ...res.globalIcann.map((i) => i.tld),
-          ]);
-          const extras = dbExts
-            .filter((row: any) => typeof row.tld === 'string' && !known.has(row.tld))
-            .map((row: any) => ({
-              tld: String(row.tld),
-              isFree: Boolean(row.is_free),
-              providerLabel: String(row.provider_label || 'OpenWorld Registry'),
-              group: 'open_free' as const,
-            }));
-          setCatalog({
-            ...res,
-            openFree: [...res.openFree, ...extras],
-          });
-        } else {
-          setCatalog(res);
-        }
+        setCatalog(res);
       })
       .catch(() => {});
     return () => {
@@ -453,16 +417,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   </>
                 )}
               </button>
-              <a
-                href={`https://${selectedPreview.domain}`}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"
-                title={`Visit ${selectedPreview.domain}`}
-              >
-                <span>Open</span>
-                <ExternalLink className="w-3 h-3 shrink-0" />
-              </a>
               <span className="text-xs text-slate-600">· {selectedPreview.providerLabel}</span>
             </div>
           </div>

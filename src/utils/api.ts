@@ -368,7 +368,19 @@ async function checkDomainViaGoogleDoH(
         );
         if (aRes.ok) {
           const aData = await aRes.json();
-          if (Array.isArray(aData.Answer) && aData.Answer.length > 0) {
+          const hasA = Array.isArray(aData.Answer) && aData.Answer.length > 0;
+          let hasAAAA = false;
+          if (!hasA) {
+            const aaaaRes = await fetch(
+              `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=AAAA`,
+              { signal }
+            ).catch(() => null);
+            if (aaaaRes?.ok) {
+              const aaaaData = await aaaaRes.json();
+              hasAAAA = Array.isArray(aaaaData.Answer) && aaaaData.Answer.length > 0;
+            }
+          }
+          if (hasA || hasAAAA) {
             available = false;
             dnsStatus = 'Active Site Online';
           } else if (aData.Status === 0 || aData.Status === 3) {

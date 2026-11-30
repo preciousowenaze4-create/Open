@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { getSupabaseClient, mapDomainRow } from '../supabase';
+import { getSupabaseClient, mapDomainRow, mapOrderRow } from '../supabase';
 import { autoFetchDnsRecordsRealTime, cleanDomainHost, fetchJson } from '../utils/api';
-import { AutoFetchDnsResult, CloudflareDnsRecord, DomainRecord } from '../types';
+import { AutoFetchDnsResult, CloudflareDnsRecord, DomainRecord, ShopOrder } from '../types';
 import {
   X,
   Cloud,
@@ -25,6 +25,8 @@ interface CloudflareConnectModalProps {
   onSaveSessionToken: (domainId: string, token: string) => void;
   onOpenNameservers: (domain: DomainRecord) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
+  onOrderCreated?: (order: ShopOrder) => void;
+  onOrderUpdated?: (order: ShopOrder) => void;
   onClose: () => void;
 }
 
@@ -46,6 +48,8 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   onSaveSessionToken,
   onOpenNameservers,
   onDomainUpdated,
+  onOrderCreated,
+  onOrderUpdated,
   onClose,
 }) => {
   const [selectedDomainId, setSelectedDomainId] = useState<string>(
@@ -287,6 +291,22 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
             targetDomain = mapDomainRow(insertedRow);
             onDomainUpdated(targetDomain);
             setSelectedDomainId(targetDomain.id);
+
+            const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            const { data: ordRow } = await supabase
+              .from('orders')
+              .insert({
+                id: orderId,
+                user_id: userId,
+                domain: activeDomainName,
+                amount_label: '$0.00 Free',
+                status: isCfProvider ? 'cloudflare_linked' : 'completed',
+              })
+              .select('*')
+              .maybeSingle();
+            if (ordRow && onOrderCreated) {
+              onOrderCreated(mapOrderRow(ordRow));
+            }
           }
         }
       }
@@ -472,6 +492,36 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
 
           if (dbErr) throw dbErr;
           if (updatedRow) onDomainUpdated(mapDomainRow(updatedRow));
+
+          const { data: existingOrd } = await supabase
+            .from('orders')
+            .select('*')
+            .eq('user_id', selectedDomainObj.userId)
+            .eq('domain', selectedDomainObj.domain)
+            .maybeSingle();
+
+          if (existingOrd) {
+            const { data: updOrd } = await supabase
+              .from('orders')
+              .update({ status: 'cloudflare_linked' })
+              .eq('id', existingOrd.id)
+              .select('*')
+              .maybeSingle();
+            if (updOrd && onOrderUpdated) onOrderUpdated(mapOrderRow(updOrd));
+          } else {
+            const { data: newOrd } = await supabase
+              .from('orders')
+              .insert({
+                id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                user_id: selectedDomainObj.userId,
+                domain: selectedDomainObj.domain,
+                amount_label: '$0.00 Free',
+                status: 'cloudflare_linked',
+              })
+              .select('*')
+              .maybeSingle();
+            if (newOrd && onOrderCreated) onOrderCreated(mapOrderRow(newOrd));
+          }
         }
       }
 

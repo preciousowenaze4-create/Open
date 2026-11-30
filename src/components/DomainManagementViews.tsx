@@ -126,15 +126,35 @@ export const DomainSwitcherBar: React.FC<DomainSwitcherBarProps> = ({
       </div>
 
       {activeDomain && (
-        <a
-          href={activeDomain.siteUrl || `https://${activeDomain.domain}`}
-          target="_blank"
-          rel="noreferrer"
-          className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1 shrink-0"
-        >
-          <span>{activeDomain.domain}</span>
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
+        activeDomain.siteUrl ? (
+          <a
+            href={activeDomain.siteUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1 shrink-0"
+          >
+            <span>Open Site</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        ) : activeDomain.vercelVerified ? (
+          <a
+            href={`https://${activeDomain.domain}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs font-semibold text-emerald-700 hover:underline inline-flex items-center gap-1 shrink-0"
+          >
+            <span>{activeDomain.domain}</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onNavigate('services')}
+            className="text-xs font-semibold text-indigo-600 hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <span>Build Free Site</span>
+          </button>
+        )
       )}
     </div>
   );
@@ -1038,15 +1058,31 @@ export const ManageDomainView: React.FC<ManageDomainViewProps> = ({
                 {activeDomain.providerLabel}
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <a
-                  href={activeDomain.siteUrl || `https://${activeDomain.domain}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xl sm:text-2xl font-extrabold text-blue-600 hover:underline inline-flex items-center gap-1.5 break-all"
-                >
-                  <span>{activeDomain.domain}</span>
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                </a>
+                {activeDomain.siteUrl ? (
+                  <a
+                    href={activeDomain.siteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xl sm:text-2xl font-extrabold text-blue-600 hover:underline inline-flex items-center gap-1.5 break-all"
+                  >
+                    <span>{activeDomain.domain}</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                ) : activeDomain.vercelVerified ? (
+                  <a
+                    href={`https://${activeDomain.domain}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xl sm:text-2xl font-extrabold text-emerald-700 hover:underline inline-flex items-center gap-1.5 break-all"
+                  >
+                    <span>{activeDomain.domain}</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                ) : (
+                  <span className="text-xl sm:text-2xl font-extrabold text-slate-900 break-all">
+                    {activeDomain.domain}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={handleCopyDomain}

@@ -546,7 +546,19 @@ async function checkRealDomainAvailability(
               Answer?: { data: string }[];
               Authority?: { name?: string; type?: number }[];
             };
-            if (aData.Answer && aData.Answer.length > 0) {
+            const hasARec = Boolean(aData.Answer && aData.Answer.length > 0);
+            let hasAAAARec = false;
+            if (!hasARec) {
+              const aaaaRes = await fetch(
+                `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=AAAA`,
+                { signal: AbortSignal.timeout(1500) }
+              ).catch(() => null);
+              if (aaaaRes?.ok) {
+                const aaaaData = (await aaaaRes.json()) as { Answer?: { data: string }[] };
+                hasAAAARec = Boolean(aaaaData.Answer && aaaaData.Answer.length > 0);
+              }
+            }
+            if (hasARec || hasAAAARec) {
               available = false;
               dnsStatus = 'Active Site Online';
             } else if (aData.Status === 0 || aData.Status === 3) {
@@ -2352,18 +2364,27 @@ app.get('/api/dns/live-check', async (req, res) => {
       )
     );
 
+    const hasLiveRecords = records.length > 0;
     if (nameservers.length === 0) {
-      const labels = domain.split('.');
-      if (labels.length >= 3) {
-        const parentHost = labels.slice(1).join('.');
-        const parentNsData = await queryDohSafe(parentHost, 'NS');
-        nameservers = Array.from(
-          new Set(
-            (parentNsData.Answer || [])
-              .filter((a) => a.type === 2)
-              .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
-          )
-        );
+      if (isDynv6Domain(domain) && (hasLiveRecords || nsData.Status === 0)) {
+        nameservers = ['ns1.dynv6.com', 'ns2.dynv6.com'];
+      } else if (isDesecDomain(domain) && (hasLiveRecords || nsData.Status === 0)) {
+        nameservers = ['ns1.desec.io', 'ns2.desec.org'];
+      } else {
+        const labels = domain.split('.');
+        if (labels.length >= 3) {
+          const parentHost = labels.slice(1).join('.');
+          if (!isIcannPublicSuffixHost(parentHost)) {
+            const parentNsData = await queryDohSafe(parentHost, 'NS');
+            nameservers = Array.from(
+              new Set(
+                (parentNsData.Answer || [])
+                  .filter((a) => a.type === 2)
+                  .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
+              )
+            );
+          }
+        }
       }
     }
 
@@ -2492,6 +2513,7 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
     }
 
     // 2. Dynv6 API v2 fetch (if Dynv6 zone and token configured)
+    let dynv6ZoneFound = false;
     const effDynv6Token = String(dynv6Token || getDynv6EnvToken()).trim();
     if (isDynv6Domain(cleanDomain) && effDynv6Token) {
       try {
@@ -2501,6 +2523,7 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
           ? zones.find((z: any) => String(z.name || '').toLowerCase() === cleanDomain)
           : null;
         if (zone) {
+          dynv6ZoneFound = true;
           primarySource = 'dynv6_api';
           if (zone.ipv4address) {
             pushRecord({
@@ -2543,12 +2566,14 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
     }
 
     // 3. deSEC API v1 fetch (if .dedyn.io and token configured)
+    let desecZoneFound = false;
     const effDesecToken = String(desecToken || getDesecEnvToken()).trim();
     if (isDesecDomain(cleanDomain) && effDesecToken) {
       try {
         sourcesChecked.push('deSEC Live API');
         const rrsets = await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/rrsets/`, effDesecToken);
         if (Array.isArray(rrsets)) {
+          desecZoneFound = true;
           primarySource = 'desec_api';
           for (const rr of rrsets) {
             const rType = String(rr.type || '').toUpperCase();
@@ -2633,24 +2658,30 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
       )
     );
 
+    if (nameservers.length === 0) {
+      if (isDynv6Domain(cleanDomain) && (dynv6ZoneFound || merged.length > 0 || nsRes.Status === 0)) {
+        nameservers = ['ns1.dynv6.com', 'ns2.dynv6.com'];
+      } else if (isDesecDomain(cleanDomain) && (desecZoneFound || merged.length > 0 || nsRes.Status === 0)) {
+        nameservers = ['ns1.desec.io', 'ns2.desec.org'];
+      }
+    }
+
     let parentNameservers: string[] = [];
     if (nameservers.length === 0) {
       const labels = cleanDomain.split('.');
       if (labels.length >= 3) {
         const parentHost = labels.slice(1).join('.');
-        const parentNs = await queryDohSafe(parentHost, 'NS');
-        parentNameservers = Array.from(
-          new Set(
-            (parentNs.Answer || [])
-              .filter((a) => a.type === 2)
-              .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
-              .filter(Boolean)
-          )
-        );
-      } else if (isDynv6Domain(cleanDomain)) {
-        nameservers = ['ns1.dynv6.com', 'ns2.dynv6.com'];
-      } else if (isDesecDomain(cleanDomain)) {
-        nameservers = ['ns1.desec.io', 'ns2.desec.org'];
+        if (!isIcannPublicSuffixHost(parentHost)) {
+          const parentNs = await queryDohSafe(parentHost, 'NS');
+          parentNameservers = Array.from(
+            new Set(
+              (parentNs.Answer || [])
+                .filter((a) => a.type === 2)
+                .map((a) => String(a.data).replace(/\.$/, '').toLowerCase())
+                .filter(Boolean)
+            )
+          );
+        }
       }
     }
 
@@ -2685,7 +2716,7 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
 
     res.json({
       domain: cleanDomain,
-      found: merged.length > 0 || nameservers.length > 0,
+      found: merged.length > 0 || nameservers.length > 0 || dynv6ZoneFound || desecZoneFound,
       source: primarySource,
       sourcesChecked,
       detectedProvider: detectedProvider || 'External DNS Provider',
@@ -2699,6 +2730,23 @@ app.post('/api/dns/auto-fetch', async (req, res) => {
     res.status(502).json({ error: err.message || 'Could not auto-fetch DNS records for this domain.' });
   }
 });
+
+function isIcannPublicSuffixHost(host: string): boolean {
+  const clean = host.toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!clean) return false;
+  if (cachedCatalog?.icannTlds?.includes(`.${clean}`)) return true;
+  return new Set([
+    'com.ng', 'org.ng', 'net.ng', 'edu.ng', 'gov.ng', 'name.ng', 'sch.ng',
+    'co.uk', 'org.uk', 'me.uk', 'ltd.uk', 'plc.uk', 'net.uk',
+    'com.au', 'net.au', 'org.au', 'id.au',
+    'co.za', 'org.za', 'net.za',
+    'co.in', 'net.in', 'org.in', 'firm.in', 'gen.in', 'ind.in',
+    'co.jp', 'ne.jp', 'or.jp', 'ac.jp',
+    'com.br', 'net.br', 'org.br', 'com.mx', 'com.tr', 'com.gh', 'co.ke', 'co.tz', 'co.ug',
+    'com.cn', 'net.cn', 'org.cn', 'com.hk', 'com.tw', 'com.sg', 'com.my', 'co.id', 'co.kr',
+    'co.nz', 'org.nz', 'net.nz', 'com.ar', 'com.co', 'com.pe', 'com.ve', 'com.eg',
+  ]).has(clean);
+}
 
 function detectDnsProvider(ns: string): string {
   const host = ns.toLowerCase();
@@ -3271,7 +3319,11 @@ app.get('/api/public-config', (_req, res) => {
 });
 
 const handleServeSite = async (req: express.Request, res: express.Response) => {
-  const domainName = (req.params.domain || '').toLowerCase().trim();
+  const domainName = String(req.params.domain || '')
+    .toLowerCase()
+    .trim()
+    .split('/')[0]
+    .replace(/\.+$/, '');
   const site =
     (await fetchPublishedSitePermanent(domainName)) ||
     (domainName.startsWith('www.') ? await fetchPublishedSitePermanent(domainName.slice(4)) : null);
@@ -3290,23 +3342,33 @@ const handleServeSite = async (req: express.Request, res: express.Response) => {
 
 // Custom domain routing: when a custom domain points directly at this server via Host header, serve its built site
 app.get('/', async (req, res, next) => {
-  const hostHeader = String(req.headers.host || '').split(':')[0].toLowerCase().trim();
-  if (
-    !hostHeader ||
-    hostHeader === 'localhost' ||
-    hostHeader === '127.0.0.1' ||
-    hostHeader.endsWith('.vercel.app') ||
-    hostHeader.endsWith('.run.app')
-  ) {
-    return next();
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  const hostHeader = rawHost.split(',')[0].split(':')[0].toLowerCase().trim();
+  const isCustomHost =
+    Boolean(hostHeader) &&
+    hostHeader !== 'localhost' &&
+    hostHeader !== '127.0.0.1' &&
+    !hostHeader.endsWith('.vercel.app') &&
+    !hostHeader.endsWith('.run.app');
+
+  if (isCustomHost) {
+    const site =
+      (await fetchPublishedSitePermanent(hostHeader)) ||
+      (hostHeader.startsWith('www.') ? await fetchPublishedSitePermanent(hostHeader.slice(4)) : null);
+    if (site) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(site.htmlContent);
+    }
   }
-  const site =
-    (await fetchPublishedSitePermanent(hostHeader)) ||
-    (hostHeader.startsWith('www.') ? await fetchPublishedSitePermanent(hostHeader.slice(4)) : null);
-  if (site) {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.send(site.htmlContent);
+
+  if (process.env.VERCEL) {
+    const distHtml = path.join(process.cwd(), 'dist', 'index.html');
+    if (fs.existsSync(distHtml)) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(fs.readFileSync(distHtml, 'utf-8'));
+    }
   }
+
   return next();
 });
 
@@ -3331,7 +3393,7 @@ app.get('/api/health', async (req, res) => {
       );
       if (!sbResp.ok) {
         sbResp = await fetch(
-          `${supabaseUrl}/rest/v1/domain_extensions?select=tld&limit=1`,
+          `${supabaseUrl}/rest/v1/domains?select=id&limit=1`,
           {
             headers: {
               apikey: supabaseAnonKey,
@@ -3362,6 +3424,8 @@ app.get('/api/health', async (req, res) => {
 });
 
 app.get('/site/:domain', handleServeSite);
+app.get('/site/:domain/*', handleServeSite);
 app.get('/api/site/:domain', handleServeSite);
+app.get('/api/site/:domain/*', handleServeSite);
 
 export default app;

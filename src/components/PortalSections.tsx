@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getSupabaseClient, mapDomainRow, mapPublishedSiteRow, mapTicketRow } from '../supabase';
+import { getSupabaseClient, mapDomainRow, mapOrderRow, mapPublishedSiteRow, mapTicketRow } from '../supabase';
 import {
   buildWebsiteRealTime,
   cleanDomainHost,
@@ -36,6 +36,8 @@ import {
   Zap,
   Loader2,
   Plus,
+  FileText,
+  Download,
 } from 'lucide-react';
 
 export const ManageDnsView: React.FC<{
@@ -334,14 +336,19 @@ export const RenewalsView: React.FC<{
           domains.map((d) => (
             <div key={d.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <a
-                  href={d.siteUrl || `https://${d.domain}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-bold text-blue-600 hover:underline underline-offset-2"
-                >
-                  {d.domain}
-                </a>
+                {d.siteUrl ? (
+                  <a
+                    href={d.siteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-bold text-blue-600 hover:underline underline-offset-2 inline-flex items-center gap-1"
+                  >
+                    <span>{d.domain}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span className="font-bold text-slate-900">{d.domain}</span>
+                )}
                 <div className="text-xs text-slate-500 mt-1">
                   Renewal Cost: <strong className="text-emerald-700">$0.00 / year</strong>
                   {d.expiresAt ? ` · Expires ${d.expiresAt}` : ''}
@@ -407,16 +414,26 @@ export const StoreOrdersView: React.FC<{
             <span>Domain Shop</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Claimed domains in your account ($0.00 Free Open-World Tier).
+            Claimed domains &amp; receipts in your account ($0.00 Free Open-World Tier).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('register_domain')}
-          className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
-        >
-          Register Another Domain
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('billing')}
+            className="px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5 text-blue-600" />
+            <span>View Receipts ({orders.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('register_domain')}
+            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
+          >
+            Register Another Domain
+          </button>
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200">
@@ -434,31 +451,62 @@ export const StoreOrdersView: React.FC<{
           </div>
         ) : (
           orders.map((ord) => {
-            const matchedDomain = domains.find((d) => d.domain === ord.domain);
+            const matchedDomain = domains.find(
+              (d) => d.domain.toLowerCase() === ord.domain.toLowerCase()
+            );
+            const receiptDate = ord.createdAt
+              ? new Date(String(ord.createdAt)).toLocaleDateString()
+              : 'Today';
             return (
               <div key={ord.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <a
-                    href={matchedDomain?.siteUrl || `https://${ord.domain}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-bold text-blue-600 hover:underline underline-offset-2 text-base inline-flex items-center gap-1"
-                  >
-                    <span>{ord.domain}</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    Price: <strong className="text-emerald-700">{ord.amountLabel}</strong> · Status:{' '}
-                    {matchedDomain?.cloudflareZoneId
-                      ? `Cloudflare (${matchedDomain.cloudflareAccountLabel || 'Active'})`
-                      : matchedDomain?.nameservers && matchedDomain.nameservers.length > 0
-                        ? 'Custom Nameservers Active'
-                        : 'Ready to Connect'}
+                  {matchedDomain?.siteUrl ? (
+                    <a
+                      href={matchedDomain.siteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-bold text-blue-600 hover:underline underline-offset-2 text-base inline-flex items-center gap-1"
+                    >
+                      <span>{ord.domain}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : matchedDomain ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectDomainAction(matchedDomain, 'manage_domain')}
+                      className="font-bold text-blue-600 hover:underline underline-offset-2 text-base inline-flex items-center gap-1 cursor-pointer text-left"
+                    >
+                      <span>{ord.domain}</span>
+                    </button>
+                  ) : (
+                    <span className="font-bold text-slate-900 text-base">{ord.domain}</span>
+                  )}
+                  <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <span>Receipt <strong className="font-mono text-slate-700">{ord.id}</strong></span>
+                    <span>·</span>
+                    <span>{receiptDate}</span>
+                    <span>·</span>
+                    <strong className="text-emerald-700">{ord.amountLabel}</strong>
+                    <span>·</span>
+                    <span>
+                      {matchedDomain?.cloudflareZoneId
+                        ? `Cloudflare (${matchedDomain.cloudflareAccountLabel || 'Active'})`
+                        : matchedDomain?.nameservers && matchedDomain.nameservers.length > 0
+                          ? `DNS (${matchedDomain.nameservers[0]})`
+                          : 'Pending DNS / Nameservers'}
+                    </span>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {matchedDomain && (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => onSelectDomainAction(matchedDomain, 'manage_dns')}
+                        className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-xl cursor-pointer"
+                      >
+                        DNS Records
+                      </button>
                       <button
                         type="button"
                         onClick={() => onSelectDomainAction(matchedDomain, 'manage_nameservers')}
@@ -473,7 +521,7 @@ export const StoreOrdersView: React.FC<{
                         className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Cloud className="w-3.5 h-3.5 fill-white" />
-                        <span>Connect Cloudflare</span>
+                        <span>Connect Cloud</span>
                       </button>
                     </>
                   )}
@@ -684,42 +732,270 @@ export const AffiliatesView: React.FC<{
 };
 
 export const BillingView: React.FC<{
+  profile: UserProfile;
   orders: ShopOrder[];
+  domains: DomainRecord[];
   onNavigate: (sec: PortalSection) => void;
-}> = ({ orders, onNavigate }) => (
-  <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-    <div className="text-xs text-slate-500 flex items-center gap-2">
-      <button type="button" onClick={() => onNavigate('dashboard')} className="hover:text-blue-600 cursor-pointer">
-        Portal Home
-      </button>
-      <span>/</span>
-      <span className="text-blue-600 font-medium">Billing & Plan</span>
-    </div>
+  onSelectDomainAction: (domain: DomainRecord, section: PortalSection) => void;
+  onOrderCreated?: (order: ShopOrder) => void;
+}> = ({ profile, orders, domains, onNavigate, onSelectDomainAction, onOrderCreated }) => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [syncingReceipts, setSyncingReceipts] = useState(false);
 
-    <div className="bg-white border border-slate-200 rounded-2xl p-6 flex items-center justify-between">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900">Free Open-World Plan</h1>
-        <p className="text-xs text-slate-500 mt-1">All portal domains, nameserver updates, and websites are $0.00.</p>
-      </div>
-      <div className="text-2xl font-bold tabular-nums text-emerald-700">$0.00/mo</div>
-    </div>
+  const orderedDomainSet = new Set(orders.map((o) => o.domain.toLowerCase()));
+  const missingReceiptDomains = domains.filter(
+    (d) => !orderedDomainSet.has(d.domain.toLowerCase())
+  );
 
-    <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200">
-      {orders.length === 0 ? (
-        <div className="p-8 text-center text-sm text-slate-500">No receipts yet.</div>
-      ) : (
-        orders.map((o) => (
-          <div key={o.id} className="p-4 flex items-center justify-between text-xs">
-            <span className="font-bold text-blue-600">{o.domain}</span>
-            <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-              <CheckCircle2 className="w-3.5 h-3.5" /> {o.amountLabel}
-            </span>
-          </div>
-        ))
-      )}
-    </div>
+  const handleSyncMissingReceipts = async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase || missingReceiptDomains.length === 0 || syncingReceipts) return;
+    setSyncingReceipts(true);
+    try {
+      for (const dom of missingReceiptDomains) {
+        const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const { data: ordRow } = await supabase
+          .from('orders')
+          .insert({
+            id: orderId,
+            user_id: profile.uid,
+            domain: dom.domain,
+            amount_label: '$0.00 Free',
+            status: dom.cloudflareZoneId ? 'cloudflare_linked' : 'completed',
+          })
+          .select('*')
+          .maybeSingle();
+        if (ordRow && onOrderCreated) {
+          onOrderCreated(mapOrderRow(ordRow));
+        }
+      }
+    } finally {
+      setSyncingReceipts(false);
+    }
+  };
+
+  const formatReceiptDate = (raw: unknown): string => {
+    if (!raw) return new Date().toLocaleString();
+    const dt = new Date(String(raw));
+    return Number.isNaN(dt.getTime()) ? String(raw) : dt.toLocaleString();
+  };
+
+  const handleCopyReceipt = (ord: ShopOrder, matchedDomain?: DomainRecord) => {
+    const nsText =
+      matchedDomain?.nameservers && matchedDomain.nameservers.length > 0
+        ? matchedDomain.nameservers.join(', ')
+        : 'Pending Nameservers';
+    const text = [
+      'OpenHost Domain Receipt',
+      `Receipt ID: ${ord.id}`,
+      `Date: ${formatReceiptDate(ord.createdAt)}`,
+      `Account: ${profile.displayName} (${profile.email})`,
+      `Domain: ${ord.domain}`,
+      `Provider: ${matchedDomain?.cloudflareAccountLabel || matchedDomain?.providerLabel || 'OpenHost Free Tier'}`,
+      `Nameservers: ${nsText}`,
+      `Hosting URL: ${matchedDomain?.siteUrl || 'Not published yet'}`,
+      `Status: ${ord.status === 'cloudflare_linked' ? 'Cloudflare Linked' : 'Completed · Active'}`,
+      `Amount Paid: ${ord.amountLabel}`,
+    ].join('\n');
+    navigator.clipboard.writeText(text);
+    setCopiedId(ord.id);
+    setTimeout(() => setCopiedId((c) => (c === ord.id ? null : c)), 1800);
+  };
+
+  const handleDownloadReceipt = (ord: ShopOrder, matchedDomain?: DomainRecord) => {
+    const esc = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const nsList =
+      matchedDomain?.nameservers && matchedDomain.nameservers.length > 0
+        ? matchedDomain.nameservers.join(', ')
+        : 'Not delegated yet';
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Receipt ${esc(ord.id)} - ${esc(ord.domain)}</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; padding: 32px; }
+  .card { max-width: 640px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 28px; }
+  .row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-size: 14px; gap: 16px; }
+  .label { color: #64748b; }
+  .val { font-weight: 600; text-align: right; word-break: break-word; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1 style="margin:0 0 6px;font-size:20px;">OpenHost Receipt</h1>
+    <p style="margin:0 0 20px;color:#64748b;font-size:13px;">Verified Domain Registration &amp; DNS Allocation Record</p>
+    <div class="row"><span class="label">Receipt ID</span><span class="val">${esc(ord.id)}</span></div>
+    <div class="row"><span class="label">Issued At</span><span class="val">${esc(formatReceiptDate(ord.createdAt))}</span></div>
+    <div class="row"><span class="label">Account Holder</span><span class="val">${esc(profile.displayName)} (${esc(profile.email)})</span></div>
+    <div class="row"><span class="label">Domain</span><span class="val">${esc(ord.domain)}</span></div>
+    <div class="row"><span class="label">Provider</span><span class="val">${esc(matchedDomain?.cloudflareAccountLabel || matchedDomain?.providerLabel || 'OpenHost Free Open-World')}</span></div>
+    <div class="row"><span class="label">Nameservers</span><span class="val">${esc(nsList)}</span></div>
+    <div class="row"><span class="label">Status</span><span class="val">${esc(ord.status === 'cloudflare_linked' ? 'Cloudflare Linked' : 'Completed')}</span></div>
+    <div class="row" style="border-bottom:none;"><span class="label">Total Paid</span><span class="val" style="color:#047857;">${esc(ord.amountLabel)}</span></div>
   </div>
-);
+</body>
+</html>`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `openhost-receipt-${ord.domain}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+      <div className="text-xs text-slate-500 flex items-center gap-2">
+        <button type="button" onClick={() => onNavigate('dashboard')} className="hover:text-blue-600 cursor-pointer">
+          Portal Home
+        </button>
+        <span>/</span>
+        <span className="text-blue-600 font-medium">Billing &amp; Receipts</span>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Free Open-World Plan</h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Account: <strong className="text-slate-700">{profile.displayName}</strong> ({profile.email}) · {domains.length} domain{domains.length === 1 ? '' : 's'} · {orders.length} receipt{orders.length === 1 ? '' : 's'}
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          {missingReceiptDomains.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSyncMissingReceipts}
+              disabled={syncingReceipts}
+              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {syncingReceipts && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Generate Missing Receipts ({missingReceiptDomains.length})</span>
+            </button>
+          )}
+          <div className="text-2xl font-bold tabular-nums text-emerald-700">$0.00/mo</div>
+        </div>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200">
+        {orders.length === 0 ? (
+          <div className="p-8 text-center space-y-3">
+            <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+            <div className="text-sm text-slate-500">
+              {missingReceiptDomains.length > 0
+                ? `${missingReceiptDomains.length} domain(s) in your account can generate a verified receipt above.`
+                : 'No receipts yet. Register or connect a domain to issue a receipt.'}
+            </div>
+            {missingReceiptDomains.length === 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('register_domain')}
+                className="px-4 py-2 bg-blue-600 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Find a Domain
+              </button>
+            )}
+          </div>
+        ) : (
+          orders.map((o) => {
+            const matchedDomain = domains.find(
+              (d) => d.domain.toLowerCase() === o.domain.toLowerCase()
+            );
+            const isCopied = copiedId === o.id;
+            return (
+              <div key={o.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {matchedDomain ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectDomainAction(matchedDomain, 'manage_domain')}
+                        className="text-sm font-bold text-blue-600 hover:underline cursor-pointer text-left"
+                      >
+                        {o.domain}
+                      </button>
+                    ) : (
+                      <span className="text-sm font-bold text-slate-900">{o.domain}</span>
+                    )}
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                      {o.status === 'cloudflare_linked' ? 'Cloudflare Linked' : 'Completed'}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-500">{o.id}</span>
+                  </div>
+
+                  <div className="text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span>Issued: {formatReceiptDate(o.createdAt)}</span>
+                    <span>·</span>
+                    <span>
+                      Provider:{' '}
+                      <strong>
+                        {matchedDomain?.cloudflareAccountLabel ||
+                          matchedDomain?.providerLabel ||
+                          'OpenHost Free Tier'}
+                      </strong>
+                    </span>
+                    {matchedDomain?.nameservers && matchedDomain.nameservers.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>NS: {matchedDomain.nameservers.join(', ')}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-bold mr-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> {o.amountLabel}
+                  </span>
+                  {matchedDomain?.siteUrl && (
+                    <a
+                      href={matchedDomain.siteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg inline-flex items-center gap-1"
+                    >
+                      <span>Site</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {matchedDomain && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectDomainAction(matchedDomain, 'manage_dns')}
+                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg cursor-pointer"
+                    >
+                      DNS
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleCopyReceipt(o, matchedDomain)}
+                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {isCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadReceipt(o, matchedDomain)}
+                    className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Receipt</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const ServicesView: React.FC<{
   profile: UserProfile;

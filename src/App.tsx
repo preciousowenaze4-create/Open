@@ -459,6 +459,20 @@ function PortalAppContent() {
     setPublishedSites((prev) => prev.filter((s) => s.domain.toLowerCase() !== low));
   };
 
+  const handleOrderCreated = (order: ShopOrder) => {
+    setOrders((prev) =>
+      prev.some((o) => o.id === order.id) ? prev : [order, ...prev]
+    );
+  };
+
+  const handleOrderUpdated = (order: ShopOrder) => {
+    setOrders((prev) =>
+      prev.some((o) => o.id === order.id)
+        ? prev.map((o) => (o.id === order.id ? order : o))
+        : [order, ...prev]
+    );
+  };
+
   const handleOrderDeleted = (orderId: string) => {
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
   };
@@ -532,7 +546,7 @@ function PortalAppContent() {
           tld: result.tld,
           provider_label: resolvedProvider,
           status: isLiveApi ? 'active' : 'pending_dns',
-          nameserver_mode: liveNameservers.length > 0 ? 'custom' : 'default',
+          nameserver_mode: 'default',
           nameservers: liveNameservers,
           registrar_lock: true,
           expires_at: nextYear,
@@ -555,7 +569,10 @@ function PortalAppContent() {
         .select('*')
         .single();
 
-      if (ordErr) throw ordErr;
+      if (ordErr) {
+        await supabase.from('domains').delete().eq('id', domainId).then(() => null, () => null);
+        throw ordErr;
+      }
 
       const mappedDomain = mapDomainRow(domainRow);
       const mappedOrder = mapOrderRow(orderRow);
@@ -926,7 +943,14 @@ function PortalAppContent() {
         )}
 
         {activeSection === 'billing' && (
-          <BillingView orders={orders} onNavigate={handleSelectSection} />
+          <BillingView
+            profile={profile}
+            orders={orders}
+            domains={domains}
+            onNavigate={handleSelectSection}
+            onSelectDomainAction={handleSelectDomainAction}
+            onOrderCreated={handleOrderCreated}
+          />
         )}
 
         {activeSection === 'support' && (
@@ -954,6 +978,8 @@ function PortalAppContent() {
           onSaveSessionToken={handleSaveSessionToken}
           onOpenNameservers={(d) => handleSelectDomainAction(d, 'manage_nameservers')}
           onDomainUpdated={handleDomainUpdated}
+          onOrderCreated={handleOrderCreated}
+          onOrderUpdated={handleOrderUpdated}
           onClose={() => setCloudflareModalDomain(undefined)}
         />
       )}

@@ -6,13 +6,11 @@ import {
   Bell,
   User as UserIcon,
   ChevronDown,
-  Smartphone,
   LogOut,
   Globe,
-  X,
+  KeyRound,
 } from 'lucide-react';
 import { PortalSection, UserProfile, DomainRecord } from '../types';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PortalHeaderProps {
   profile: UserProfile;
@@ -37,11 +35,8 @@ export const PortalHeader: React.FC<PortalHeaderProps> = ({
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [cornerOpen, setCornerOpen] = useState(false);
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
-  const [installTip, setInstallTip] = useState('');
   const notifRef = useRef<HTMLDivElement>(null);
   const cornerRef = useRef<HTMLDivElement>(null);
-  const { canPromptNative, isInstalled, isIOS, install } = usePWAInstall();
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -51,21 +46,6 @@ export const PortalHeader: React.FC<PortalHeaderProps> = ({
     document.addEventListener('mousedown', onOutside);
     return () => document.removeEventListener('mousedown', onOutside);
   }, []);
-
-  const handleInstall = async () => {
-    if (canPromptNative) {
-      const ok = await install();
-      if (ok) setCornerOpen(false);
-      return;
-    }
-    if (isIOS) {
-      setCornerOpen(false);
-      setShowIOSGuide(true);
-      return;
-    }
-    setInstallTip('Open your browser menu and choose "Add to Home Screen" or "Install OpenHost".');
-    setTimeout(() => setInstallTip(''), 4500);
-  };
 
   return (
     <>
@@ -219,6 +199,18 @@ export const PortalHeader: React.FC<PortalHeaderProps> = ({
                       type="button"
                       onClick={() => {
                         setCornerOpen(false);
+                        onNavigate('account');
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4 text-indigo-600" />
+                      <span>Account &amp; Own APIs</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCornerOpen(false);
                         onNavigate('store');
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
@@ -226,23 +218,6 @@ export const PortalHeader: React.FC<PortalHeaderProps> = ({
                       <ShoppingCart className="w-4 h-4 text-amber-500" />
                       <span>Domain Shop ({cartCount})</span>
                     </button>
-
-                    {!isInstalled && (
-                      <button
-                        type="button"
-                        onClick={handleInstall}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-slate-100 text-blue-700 transition-colors cursor-pointer"
-                      >
-                        <Smartphone className="w-4 h-4" />
-                        <span>Add to Home Screen</span>
-                      </button>
-                    )}
-
-                    {installTip && (
-                      <div className="p-2.5 text-[11px] text-slate-600 bg-slate-50 rounded-lg border border-slate-200">
-                        {installTip}
-                      </div>
-                    )}
 
                     <div className="pt-1 mt-1 border-t border-slate-100">
                       <button
@@ -264,43 +239,6 @@ export const PortalHeader: React.FC<PortalHeaderProps> = ({
           </div>
         </div>
       </header>
-
-      {showIOSGuide && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-2xl p-6 shadow-xl relative border border-slate-200">
-            <button
-              type="button"
-              onClick={() => setShowIOSGuide(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-3 mb-3">
-              <img
-                src="/pwa-192x192.png"
-                alt="OpenHost"
-                className="w-11 h-11 rounded-2xl shadow-sm object-cover"
-              />
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Install OpenHost</h3>
-                <p className="text-[11px] text-slate-500">Add to your phone Home Screen</p>
-              </div>
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed mb-4">
-              1. Tap the <strong>Share</strong> icon in your browser.<br />
-              2. Scroll and tap <strong>Add to Home Screen</strong>.<br />
-              3. Open OpenHost cleanly from your Home Screen anytime.
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowIOSGuide(false)}
-              className="w-full py-2.5 bg-blue-600 text-white text-xs font-semibold rounded-xl cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
     </>
   );
 };

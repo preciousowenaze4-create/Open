@@ -1,11 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { getSupabaseClient, mapDomainRow, mapOrderRow, mapPublishedSiteRow, mapTicketRow } from '../supabase';
+import {
+  getSupabaseClient,
+  mapDomainRow,
+  mapOrderRow,
+  mapProfileRow,
+  mapPublishedSiteRow,
+  mapTicketRow,
+} from '../supabase';
 import {
   buildWebsiteRealTime,
   cleanDomainHost,
   deletePublishedSiteFromSupabase,
+  getDomainCapabilitiesRealTime,
+  getVercelProjectsRealTime,
   liveDnsCheckRealTime,
   savePublishedSiteToSupabase,
+  SiteStyleOption,
+  verifyDesecTokenRealTime,
+  verifyDynv6TokenRealTime,
 } from '../utils/api';
 import {
   DomainRecord,
@@ -38,6 +50,11 @@ import {
   Plus,
   FileText,
   Download,
+  AlertCircle,
+  Code2,
+  KeyRound,
+  Shield,
+  UserCheck,
 } from 'lucide-react';
 
 export const ManageDnsView: React.FC<{
@@ -1033,6 +1050,9 @@ export const ServicesView: React.FC<{
   );
   const [businessName, setBusinessName] = useState(profile.displayName || '');
   const [description, setDescription] = useState('');
+  const [siteStyle, setSiteStyle] = useState<SiteStyleOption>('startup');
+  const [useCustomHtml, setUseCustomHtml] = useState(false);
+  const [customHtml, setCustomHtml] = useState('');
   const [building, setBuilding] = useState(false);
   const [deletingSiteDomain, setDeletingSiteDomain] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -1069,6 +1089,8 @@ export const ServicesView: React.FC<{
         description:
           description.trim() || 'Live website with global edge SSL and custom domain hosting.',
         ownerName: profile.displayName,
+        style: siteStyle,
+        customHtml: useCustomHtml && customHtml.trim().length >= 20 ? customHtml : undefined,
       });
 
       const supabase = getSupabaseClient();
@@ -1290,16 +1312,59 @@ export const ServicesView: React.FC<{
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Website Description</label>
-              <textarea
-                rows={2}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe what your site offers..."
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 resize-none"
-              />
+            <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Site Style</label>
+                <select
+                  value={siteStyle}
+                  onChange={(e) => setSiteStyle(e.target.value as SiteStyleOption)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 font-medium"
+                >
+                  <option value="startup">Startup / App Launch</option>
+                  <option value="business">Business / Service Portal</option>
+                  <option value="portfolio">Creator / Portfolio</option>
+                  <option value="coming_soon">Coming Soon / Landing</option>
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={() => setUseCustomHtml((v) => !v)}
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                    useCustomHtml
+                      ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Code2 className="w-4 h-4" />
+                  <span>{useCustomHtml ? 'Using Custom HTML (Switch to Auto)' : 'Or Paste Custom HTML Code'}</span>
+                </button>
+              </div>
             </div>
+
+            {!useCustomHtml ? (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Website Description</label>
+                <textarea
+                  rows={2}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Describe what your site offers..."
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 resize-none"
+                />
+              </div>
+            ) : (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Custom HTML5 Document</label>
+                <textarea
+                  rows={5}
+                  value={customHtml}
+                  onChange={(e) => setCustomHtml(e.target.value)}
+                  placeholder="<!DOCTYPE html><html>...</html>"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-900"
+                />
+              </div>
+            )}
 
             <div className="sm:col-span-2 flex justify-end">
               <button
@@ -1414,4 +1479,475 @@ export const ServicesView: React.FC<{
     </div>
   );
 };
+
+export const AccountAndApisView: React.FC<{
+  profile: UserProfile;
+  onProfileUpdated: (profile: UserProfile) => void;
+  onNavigate: (sec: PortalSection) => void;
+  vercelToken: string;
+  onSaveVercelToken: (token: string) => void;
+  dynv6Token: string;
+  onSaveDynv6Token: (token: string) => void;
+  desecToken: string;
+  onSaveDesecToken: (token: string) => void;
+  onClearAllPersonalTokens: () => void;
+}> = ({
+  profile,
+  onProfileUpdated,
+  onNavigate,
+  vercelToken,
+  onSaveVercelToken,
+  dynv6Token,
+  onSaveDynv6Token,
+  desecToken,
+  onSaveDesecToken,
+  onClearAllPersonalTokens,
+}) => {
+  const [displayName, setDisplayName] = useState(profile.displayName || '');
+  const [workspaceHandle, setWorkspaceHandle] = useState(profile.workspaceHandle || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState('');
+  const [profileError, setProfileError] = useState('');
+
+  const [vercelInput, setVercelInput] = useState(vercelToken || '');
+  const [dynv6Input, setDynv6Input] = useState(dynv6Token || '');
+  const [desecInput, setDesecInput] = useState(desecToken || '');
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [keyStatus, setKeyStatus] = useState<Record<string, string>>({});
+  const [keyError, setKeyError] = useState<Record<string, string>>({});
+
+  const [serverCaps, setServerCaps] = useState<{
+    desecConfigured: boolean;
+    dynv6Configured: boolean;
+    geminiConfigured: boolean;
+    publicDnsActive: boolean;
+    apiReachable: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    setDisplayName(profile.displayName || '');
+    setWorkspaceHandle(profile.workspaceHandle || '');
+  }, [profile.displayName, profile.workspaceHandle]);
+
+  useEffect(() => {
+    setVercelInput(vercelToken || '');
+  }, [vercelToken]);
+
+  useEffect(() => {
+    setDynv6Input(dynv6Token || '');
+  }, [dynv6Token]);
+
+  useEffect(() => {
+    setDesecInput(desecToken || '');
+  }, [desecToken]);
+
+  useEffect(() => {
+    getDomainCapabilitiesRealTime().then((caps) => setServerCaps(caps));
+  }, []);
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = displayName.trim();
+    const cleanHandle = workspaceHandle
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '');
+    if (cleanName.length < 2) {
+      setProfileError('Display name must be at least 2 characters.');
+      return;
+    }
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    setSavingProfile(true);
+    setProfileError('');
+    setProfileNotice('');
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .update({
+          display_name: cleanName,
+          workspace_handle: cleanHandle || profile.workspaceHandle || `user-${profile.uid.slice(0, 6)}`,
+        })
+        .eq('id', profile.uid)
+        .select('*')
+        .single();
+      if (error) throw error;
+      if (data) onProfileUpdated(mapProfileRow(data));
+      setProfileNotice('Profile and workspace name saved permanently.');
+    } catch (err: any) {
+      setProfileError(err?.message || 'Could not update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleVerifyAndSaveVercel = async () => {
+    const clean = vercelInput.trim();
+    setKeyError((p) => ({ ...p, vercel: '' }));
+    setKeyStatus((p) => ({ ...p, vercel: '' }));
+    if (!clean) {
+      onSaveVercelToken('');
+      setKeyStatus((p) => ({ ...p, vercel: 'Personal Vercel token cleared.' }));
+      return;
+    }
+    setTestingKey('vercel');
+    try {
+      const res = await getVercelProjectsRealTime(clean);
+      onSaveVercelToken(clean);
+      setKeyStatus((p) => ({
+        ...p,
+        vercel: `Verified! Saved to your browser (${res.projects.length} project${res.projects.length === 1 ? '' : 's'} found).`,
+      }));
+    } catch (err: any) {
+      setKeyError((p) => ({ ...p, vercel: err?.message || 'Invalid Vercel API token.' }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleVerifyAndSaveDynv6 = async () => {
+    const clean = dynv6Input.trim();
+    setKeyError((p) => ({ ...p, dynv6: '' }));
+    setKeyStatus((p) => ({ ...p, dynv6: '' }));
+    if (!clean) {
+      onSaveDynv6Token('');
+      setKeyStatus((p) => ({ ...p, dynv6: 'Using shared portal Dynv6 pool.' }));
+      return;
+    }
+    setTestingKey('dynv6');
+    try {
+      const res = await verifyDynv6TokenRealTime(clean);
+      onSaveDynv6Token(clean);
+      setKeyStatus((p) => ({
+        ...p,
+        dynv6: `Verified personal Dynv6 key (${res.zonesCount} zone${res.zonesCount === 1 ? '' : 's'}).`,
+      }));
+    } catch (err: any) {
+      setKeyError((p) => ({ ...p, dynv6: err?.message || 'Invalid Dynv6 HTTP token.' }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleVerifyAndSaveDesec = async () => {
+    const clean = desecInput.trim();
+    setKeyError((p) => ({ ...p, desec: '' }));
+    setKeyStatus((p) => ({ ...p, desec: '' }));
+    if (!clean) {
+      onSaveDesecToken('');
+      setKeyStatus((p) => ({ ...p, desec: 'Personal deSEC token cleared.' }));
+      return;
+    }
+    setTestingKey('desec');
+    try {
+      const res = await verifyDesecTokenRealTime(clean);
+      onSaveDesecToken(clean);
+      setKeyStatus((p) => ({
+        ...p,
+        desec: `Verified personal deSEC key (${res.domainsCount} domain${res.domainsCount === 1 ? '' : 's'}).`,
+      }));
+    } catch (err: any) {
+      setKeyError((p) => ({ ...p, desec: err?.message || 'Invalid deSEC API token.' }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  return (
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <div className="text-xs text-slate-500 flex items-center gap-2">
+        <button type="button" onClick={() => onNavigate('dashboard')} className="hover:text-blue-600 cursor-pointer">
+          Portal Home
+        </button>
+        <span>/</span>
+        <span className="text-blue-600 font-medium">Account &amp; Own Provider APIs</span>
+      </div>
+
+      <div>
+        <h1 className="text-2xl font-extrabold text-slate-900">Account &amp; Personal Provider APIs</h1>
+        <p className="text-xs text-slate-600 mt-1">
+          Shared DNS lookups, instant domains, and site building work for every visitor automatically. Each user connects their own personal Vercel, Cloudflare, Dynv6, or deSEC account keys strictly on their own session.
+        </p>
+      </div>
+
+      {/* Permanent Profile Form */}
+      <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <UserCheck className="w-4 h-4 text-blue-600" />
+          <h2 className="text-sm font-bold text-slate-900">Profile &amp; Workspace Identity (Saved in Supabase)</h2>
+        </div>
+
+        {profileError && (
+          <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs">
+            {profileError}
+          </div>
+        )}
+        {profileNotice && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-medium flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{profileNotice}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Display Name</label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              required
+              minLength={2}
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Workspace Handle</label>
+            <input
+              type="text"
+              value={workspaceHandle}
+              onChange={(e) => setWorkspaceHandle(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Account Email</label>
+            <input
+              type="text"
+              readOnly
+              value={profile.email}
+              className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-600"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+          >
+            {savingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{savingProfile ? 'Saving...' : 'Save Account Details'}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Shared Global Platform Capabilities */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+        <div className="flex items-center gap-2">
+          <Shield className="w-4 h-4 text-emerald-600" />
+          <h2 className="text-sm font-bold text-slate-900">Built-In Shared Platform Services (Active for All Visitors)</h2>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+            <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Global DNS &amp; RDAP</span>
+            </div>
+            <p className="text-emerald-800">
+              Live checks across 8.8.8.8, 1.1.1.1 &amp; ICANN RDAP require zero user keys.
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+            <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Instant Free Domains</span>
+            </div>
+            <p className="text-emerald-800">
+              {serverCaps?.dynv6Configured
+                ? 'Shared Dynv6 live domain provisioning is active for free claims.'
+                : 'Works automatically with server pool or your personal Dynv6 key below.'}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+            <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Always-On Site Builder</span>
+            </div>
+            <p className="text-emerald-800">
+              {serverCaps?.geminiConfigured
+                ? 'Fast multi-model auto builder with silent fallback is online.'
+                : 'Instant responsive site templates and custom HTML hosting are online.'}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Personal Per-User Provider Tokens */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-amber-500" />
+              <span>Your Own Provider API Keys (Never Shared Across Users)</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Saved only for your browser workspace so every person uses their own Vercel, Dynv6, or deSEC account.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onClearAllPersonalTokens();
+              setVercelInput('');
+              setDynv6Input('');
+              setDesecInput('');
+              setKeyError({});
+              setKeyStatus({
+                vercel: 'Cleared all saved personal keys.',
+              });
+            }}
+            className="px-3.5 py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold rounded-xl cursor-pointer self-start sm:self-auto"
+          >
+            Clear All Personal Tokens
+          </button>
+        </div>
+
+        {/* Personal Vercel Token */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-900">1. Personal Vercel API Token (Optional)</span>
+            <a
+              href="https://vercel.com/account/tokens"
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <span>Get Free Vercel Token</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <p className="text-[11px] text-slate-600">
+            Needed only for 1-click project linking. Alternatively, paste your domain in your own Vercel dashboard and copy Vercel&apos;s A/CNAME records into Manage DNS.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={vercelInput}
+              onChange={(e) => setVercelInput(e.target.value)}
+              placeholder="Paste your personal Vercel token..."
+              className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              disabled={testingKey === 'vercel'}
+              onClick={handleVerifyAndSaveVercel}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {testingKey === 'vercel' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Verify &amp; Save Vercel Key</span>
+            </button>
+          </div>
+          {keyError.vercel && (
+            <div className="text-[11px] text-red-700 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{keyError.vercel}</span>
+            </div>
+          )}
+          {keyStatus.vercel && (
+            <div className="text-[11px] text-emerald-700 font-medium">{keyStatus.vercel}</div>
+          )}
+        </div>
+
+        {/* Personal Dynv6 Token */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-900">2. Personal Dynv6 HTTP Token (Optional Override)</span>
+            <a
+              href="https://dynv6.com/keys"
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <span>Get Free Dynv6 Key</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <p className="text-[11px] text-slate-600">
+            Keep domains owned inside your personal Dynv6 account (free forever, no phone or ID verification required).
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={dynv6Input}
+              onChange={(e) => setDynv6Input(e.target.value)}
+              placeholder="Paste personal Dynv6 HTTP token (or leave blank to use portal shared pool)..."
+              className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              disabled={testingKey === 'dynv6'}
+              onClick={handleVerifyAndSaveDynv6}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {testingKey === 'dynv6' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Verify &amp; Save Dynv6 Key</span>
+            </button>
+          </div>
+          {keyError.dynv6 && (
+            <div className="text-[11px] text-red-700 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{keyError.dynv6}</span>
+            </div>
+          )}
+          {keyStatus.dynv6 && (
+            <div className="text-[11px] text-emerald-700 font-medium">{keyStatus.dynv6}</div>
+          )}
+        </div>
+
+        {/* Personal deSEC Token */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-900">3. Personal deSEC API Token (.dedyn.io · Optional)</span>
+            <a
+              href="https://desec.io/tokens"
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <span>Open deSEC Tokens</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <p className="text-[11px] text-slate-600">
+            If you have a personal deSEC API token, paste it here to manage your own .dedyn.io zones directly.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={desecInput}
+              onChange={(e) => setDesecInput(e.target.value)}
+              placeholder="Paste personal deSEC API token..."
+              className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              disabled={testingKey === 'desec'}
+              onClick={handleVerifyAndSaveDesec}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {testingKey === 'desec' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Verify &amp; Save deSEC Key</span>
+            </button>
+          </div>
+          {keyError.desec && (
+            <div className="text-[11px] text-red-700 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{keyError.desec}</span>
+            </div>
+          )}
+          {keyStatus.desec && (
+            <div className="text-[11px] text-emerald-700 font-medium">{keyStatus.desec}</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 

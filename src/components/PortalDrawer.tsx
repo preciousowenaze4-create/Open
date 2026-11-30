@@ -281,6 +281,16 @@ export const PortalDrawer: React.FC<PortalDrawerProps> = ({
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('account')}
+              className={`w-full text-left px-3 py-2.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                activeSection === 'account' ? 'text-blue-600 bg-blue-50/60 font-semibold' : 'hover:bg-slate-50'
+              }`}
+            >
+              Account &amp; Own APIs
+            </button>
           </nav>
 
           <div className="px-4 py-3">

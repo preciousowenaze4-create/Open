@@ -229,7 +229,8 @@ export type PortalSection =
   | 'billing'
   | 'support'
   | 'affiliates'
-  | 'store';
+  | 'store'
+  | 'account';
 
 export type DomainSearchCategory =
   | 'all_free'

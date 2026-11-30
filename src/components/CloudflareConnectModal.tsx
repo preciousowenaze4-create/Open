@@ -19,6 +19,7 @@ import {
 interface CloudflareConnectModalProps {
   domains: DomainRecord[];
   initialDomain?: DomainRecord | null;
+  initialCustomDomain?: string;
   sessionTokensByDomain: Record<string, string>;
   desecToken?: string;
   dynv6Token?: string;
@@ -42,6 +43,7 @@ interface CfZone {
 export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   domains,
   initialDomain,
+  initialCustomDomain,
   sessionTokensByDomain,
   desecToken,
   dynv6Token,
@@ -53,9 +55,11 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   onClose,
 }) => {
   const [selectedDomainId, setSelectedDomainId] = useState<string>(
-    initialDomain?.id || domains[0]?.id || ''
+    initialDomain ? initialDomain.id : initialCustomDomain ? '' : domains[0]?.id || ''
   );
-  const [customDomain, setCustomDomain] = useState<string>(initialDomain?.domain || '');
+  const [customDomain, setCustomDomain] = useState<string>(
+    initialDomain?.domain || initialCustomDomain || ''
+  );
   const [accountLabel, setAccountLabel] = useState<string>(
     initialDomain?.cloudflareAccountLabel || ''
   );
@@ -108,6 +112,18 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
     }
   }, [selectedDomainId]);
 
+  useEffect(() => {
+    if (!initialDomain && initialCustomDomain) {
+      const cleaned = cleanDomainHost(initialCustomDomain);
+      if (cleaned) {
+        setSelectedDomainId('');
+        setCustomDomain(cleaned);
+        void handleAutoFetchDns(cleaned);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCustomDomain, initialDomain]);
+
   const loadExistingRecords = async (zoneId: string, token: string) => {
     try {
       const data = await fetchJson('/api/cloudflare/dns/list', {
@@ -153,7 +169,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
         );
       } else {
         setSuccess(
-          `Checked ${res.domain}: no public DNS records are published yet. You can still save and configure nameservers or DNS records inside OpenHost.`
+          `Checked ${res.domain}: no public DNS records are published yet. Register and delegate it at your registrar or add it to Cloudflare before importing.`
         );
       }
     } catch (err: any) {
@@ -256,6 +272,11 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
             onDomainUpdated(targetDomain);
           }
         } else {
+          if (!autoFetchData?.found && !autoFetchData?.cloudflare?.zoneId && !selectedZoneId) {
+            throw new Error(
+              `${activeDomainName} is not live on global DNS yet. Register and delegate it at your registrar or connect a verified Cloudflare zone first.`
+            );
+          }
           const parts = activeDomainName.split('.');
           const namePart = parts[0] || activeDomainName;
           const tldPart = parts.length > 1 ? `.${parts.slice(1).join('.')}` : '.com';

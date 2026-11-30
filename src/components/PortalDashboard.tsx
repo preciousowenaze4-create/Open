@@ -114,7 +114,7 @@ export const PortalDashboard: React.FC<PortalDashboardProps> = ({
         >
           <div className="flex items-center gap-3">
             <Server className="w-5 h-5 text-slate-400 shrink-0" />
-            <span className="text-sm font-medium text-slate-700">Services</span>
+            <span className="text-sm font-medium text-slate-700">Free Sites &amp; Vercel</span>
           </div>
           <span className="text-2xl font-light tabular-nums text-blue-600">
             {activeSites.length}
@@ -145,7 +145,7 @@ export const PortalDashboard: React.FC<PortalDashboardProps> = ({
         >
           <div className="flex items-center gap-3">
             <Cloud className="w-5 h-5 text-amber-500 shrink-0" />
-            <span className="text-sm font-medium text-slate-700">Cloudflare</span>
+            <span className="text-sm font-medium text-slate-700">Connected DNS</span>
           </div>
           <span className="text-2xl font-light tabular-nums text-blue-600">
             {cfConnectedCount}
@@ -171,10 +171,10 @@ export const PortalDashboard: React.FC<PortalDashboardProps> = ({
       <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-sm font-bold text-slate-900">
-            Domains & Cloudflare Nameservers
+            Domains, Nameservers &amp; Own Cloud Accounts
           </h2>
           <p className="text-xs text-slate-600 mt-0.5">
-            Register free domains, set custom Cloudflare nameservers, or connect separate Cloudflare accounts per domain.
+            Register free domains, point to any provider&apos;s nameservers, or connect your own Cloudflare and Vercel accounts.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -191,7 +191,7 @@ export const PortalDashboard: React.FC<PortalDashboardProps> = ({
             className="px-4 py-2.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Cloud className="w-4 h-4 text-amber-500 fill-amber-500" />
-            <span>Connect Cloudflare</span>
+            <span>Connect DNS / Provider</span>
           </button>
         </div>
       </div>

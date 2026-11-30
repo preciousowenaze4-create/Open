@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { DomainSearchResult, PortalSection } from '../types';
+import { DomainSearchCategory, DomainSearchResult, PortalSection } from '../types';
 import {
+  getExtensionRegistrationGuide,
   getTldCatalogRealTime,
   searchDomainsRealTime,
   TldCatalogResponse,
@@ -15,11 +16,14 @@ import {
   Zap,
   Copy,
   ChevronDown,
+  ExternalLink,
+  Link2,
   X,
 } from 'lucide-react';
 
 interface SearchViewProps {
   onGetDomain: (result: DomainSearchResult) => Promise<void>;
+  onConnectExistingDomain?: (domainName: string) => void;
   acquiringDomain: string | null;
   onNavigate: (sec: PortalSection) => void;
   ownedDomains?: string[];
@@ -31,6 +35,7 @@ interface SearchViewProps {
 
 export const SearchView: React.FC<SearchViewProps> = ({
   onGetDomain,
+  onConnectExistingDomain,
   acquiringDomain,
   onNavigate,
   ownedDomains = [],
@@ -41,6 +46,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 }) => {
   const [appName, setAppName] = useState('');
   const [tldFilter, setTldFilter] = useState('');
+  const [searchCategory, setSearchCategory] = useState<DomainSearchCategory | ''>('');
   const [catalog, setCatalog] = useState<TldCatalogResponse | null>(null);
   const [results, setResults] = useState<DomainSearchResult[]>([]);
   const [selectedPreview, setSelectedPreview] = useState<DomainSearchResult | null>(null);
@@ -89,9 +95,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
   }, [tldFilter]);
 
   const dropdownValue = useMemo(() => {
-    if (!normalizedFilter) return '';
+    if (!normalizedFilter) {
+      return searchCategory === 'tech_dev' ? '__open_free__' : '';
+    }
     return allDropdownTlds.has(normalizedFilter) ? normalizedFilter : '__custom__';
-  }, [normalizedFilter, allDropdownTlds]);
+  }, [normalizedFilter, searchCategory, allDropdownTlds]);
 
   const hasExplicitExtInQuery = useMemo(() => {
     const clean = appName.trim().toLowerCase();
@@ -99,7 +107,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   }, [appName]);
 
   const effectiveMode: 'free' | 'all' =
-    normalizedFilter || hasExplicitExtInQuery ? 'all' : 'free';
+    normalizedFilter || hasExplicitExtInQuery || searchCategory === 'tech_dev' ? 'all' : 'free';
 
   useEffect(() => {
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
@@ -114,11 +122,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }
 
     const timer = setTimeout(() => {
-      runSearch(clean, effectiveMode, 1, 0, normalizedFilter, false);
+      runSearch(clean, effectiveMode, 1, 0, normalizedFilter, searchCategory, false);
     }, 260);
 
     return () => clearTimeout(timer);
-  }, [appName, normalizedFilter, effectiveMode]);
+  }, [appName, normalizedFilter, effectiveMode, searchCategory]);
 
   const filterOutClaimedDomains = async (items: DomainSearchResult[]) => {
     const ownedSet = new Set(ownedDomains.map((d) => d.toLowerCase()));
@@ -151,6 +159,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     targetPage: number,
     cursor: number,
     filter: string,
+    category: DomainSearchCategory | '',
     append: boolean
   ) => {
     if (abortRef.current) abortRef.current.abort();
@@ -165,6 +174,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       const data = await searchDomainsRealTime({
         query,
         mode: searchMode,
+        domainType: category || undefined,
         page: targetPage,
         cursor,
         limit: 24,
@@ -204,7 +214,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
     const basePart = clean.split('.')[0] || '';
     if (basePart.length >= 2 && hasMore && !loadingMore && !loading) {
-      runSearch(clean, effectiveMode, page + 1, nextCursor, normalizedFilter, true);
+      runSearch(clean, effectiveMode, page + 1, nextCursor, normalizedFilter, searchCategory, true);
     }
   };
 
@@ -223,12 +233,64 @@ export const SearchView: React.FC<SearchViewProps> = ({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasMore, loadingMore, loading, nextCursor, page, appName, effectiveMode, normalizedFilter]);
+  }, [hasMore, loadingMore, loading, nextCursor, page, appName, effectiveMode, normalizedFilter, searchCategory]);
 
   const handleCopyDomain = (domainName: string) => {
     navigator.clipboard.writeText(domainName);
     setCopiedDomain(domainName);
     setTimeout(() => setCopiedDomain((curr) => (curr === domainName ? null : curr)), 1800);
+  };
+
+  const renderResultActions = (item: DomainSearchResult) => {
+    const isAcquiring = acquiringDomain === item.domain;
+    if (item.registrationType === 'live_api') {
+      return (
+        <button
+          type="button"
+          onClick={() => onGetDomain(item)}
+          disabled={!!acquiringDomain}
+          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+        >
+          {isAcquiring ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Registering Live...</span>
+            </>
+          ) : (
+            <>
+              <Check className="w-3.5 h-3.5" />
+              <span>Get Domain</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </>
+          )}
+        </button>
+      );
+    }
+
+    const guide = getExtensionRegistrationGuide(item.tld, item.domain);
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        {onConnectExistingDomain && (
+          <button
+            type="button"
+            onClick={() => onConnectExistingDomain(item.domain)}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Link2 className="w-3.5 h-3.5 text-blue-600" />
+            <span>Connect Existing</span>
+          </button>
+        )}
+        <a
+          href={guide.portalUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <span>{guide.portalLabel}</span>
+          <ExternalLink className="w-3.5 h-3.5" />
+        </a>
+      </div>
+    );
   };
 
   return (
@@ -261,7 +323,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               Find &amp; Connect a Live Domain
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              Search any name across live DNS &amp; RDAP registries worldwide. Unavailable domains are hidden automatically.
+              Live Google DNS &amp; RDAP lookup. Unavailable or suspended extensions are hidden automatically before display.
             </p>
           </div>
           {results.length > 0 && (
@@ -307,18 +369,25 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <div className="h-px md:h-auto md:w-px bg-slate-200" />
 
           {/* 2. Dynamic Extension Dropdown (from live IANA & Public Suffix catalogs) */}
-          <div className="relative md:w-52 shrink-0 bg-white/70 md:bg-transparent">
+          <div className="relative md:w-56 shrink-0 bg-white/70 md:bg-transparent">
             <select
               aria-label="Select extension"
               value={dropdownValue}
               onChange={(e) => {
                 const val = e.target.value;
                 if (val === '__custom__') return;
+                if (val === '__open_free__') {
+                  setTldFilter('');
+                  setSearchCategory('tech_dev');
+                  return;
+                }
+                setSearchCategory('');
                 setTldFilter(val);
               }}
               className="w-full h-full appearance-none bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none cursor-pointer"
             >
-              <option value="">All Free ($0 Live)</option>
+              <option value="">Instant Live ($0 1-Click)</option>
+              <option value="__open_free__">Open Free Registries ($0 External)</option>
               {catalog && catalog.instant.length > 0 && (
                 <optgroup label="Instant 1-Click Live DNS ($0)">
                   {catalog.instant.map((item) => (
@@ -365,7 +434,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
               spellCheck={false}
               aria-label="Type custom extension"
               value={tldFilter}
-              onChange={(e) => setTldFilter(e.target.value)}
+              onChange={(e) => {
+                setSearchCategory('');
+                setTldFilter(e.target.value);
+              }}
               placeholder="Or type .com, .ng"
               className="w-full bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none"
             />
@@ -420,15 +492,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <span className="text-xs text-slate-600">· {selectedPreview.providerLabel}</span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onGetDomain(selectedPreview)}
-            disabled={!!acquiringDomain}
-            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>Get {selectedPreview.domain}</span>
-          </button>
+          {renderResultActions(selectedPreview)}
         </div>
       )}
 
@@ -437,8 +501,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <Globe className="w-9 h-9 text-blue-600 mx-auto" />
           <div className="text-base font-bold text-slate-900">Live Global Domain Search</div>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Enter a name above and pick or type any extension like <strong>.dynv6.net</strong>,{' '}
-            <strong>.dedyn.io</strong>, <strong>.com</strong>, or <strong>.ng</strong>.
+            Enter a name above for instant live free domains, or pick/type any extension like{' '}
+            <strong>.qzz.io</strong>, <strong>.com</strong>, or <strong>.ng</strong>.
           </p>
         </div>
       )}
@@ -446,7 +510,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {!loading && appName.trim().length >= 2 && results.length === 0 && !error && (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
           <div className="text-sm font-semibold text-slate-800">
-            No unregistered matches found in this batch.
+            No claimable available matches found for this filter.
           </div>
           {hasMore && (
             <button
@@ -464,8 +528,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {results.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-200">
           {results.map((item) => {
-            const isAcquiring = acquiringDomain === item.domain;
             const isCopied = copiedDomain === item.domain;
+            const isInstant = item.registrationType === 'live_api';
             return (
               <div
                 key={item.domain}
@@ -494,7 +558,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                         <Copy className="w-3.5 h-3.5" />
                       )}
                     </button>
-                    {item.registrationType === 'live_api' && (
+                    {isInstant && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                         <Zap className="w-3 h-3" />
                         Instant Live
@@ -507,33 +571,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0 justify-between sm:justify-end">
+                <div className="flex items-center gap-3 shrink-0 justify-between sm:justify-end flex-wrap">
                   <span
                     className={`text-xs font-bold ${
-                      item.isFree ? 'text-emerald-700' : 'text-amber-700'
+                      item.isFree ? 'text-emerald-700' : 'text-blue-700'
                     }`}
                   >
-                    {item.isFree ? '$0.00 / Free' : 'ICANN / Ready to Connect'}
+                    {isInstant
+                      ? '$0.00 / Instant Live'
+                      : item.isFree
+                        ? '$0.00 / Free External'
+                        : 'Available at Registrar'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onGetDomain(item)}
-                    disabled={!!acquiringDomain}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    {isAcquiring ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Connecting Live...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Get Domain</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </>
-                    )}
-                  </button>
+                  {renderResultActions(item)}
                 </div>
               </div>
             );
@@ -563,3 +613,4 @@ export const SearchView: React.FC<SearchViewProps> = ({
     </div>
   );
 };
+

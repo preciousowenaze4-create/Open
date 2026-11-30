@@ -173,6 +173,9 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
   const [liveChecks, setLiveChecks] = useState<Record<string, DnsRecordVerificationResult>>({});
   const [serverDesecReady, setServerDesecReady] = useState(false);
   const [serverDynv6Ready, setServerDynv6Ready] = useState(false);
+  const capabilitiesPromiseRef = useRef<Promise<{ desecConfigured: boolean; dynv6Configured: boolean }> | null>(
+    null
+  );
   const autoFetchedDomainIdsRef = useRef<Set<string>>(new Set());
   const autoPollRoundsRef = useRef(0);
   const recordsRef = useRef<DnsRecordItem[]>([]);
@@ -188,13 +191,19 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
     if (!isDesecDomain && !isDynv6Domain) {
       return;
     }
-    getDomainCapabilitiesRealTime()
+    const p = getDomainCapabilitiesRealTime()
       .then((c) => {
-        setServerDesecReady(Boolean(c.desecConfigured));
-        setServerDynv6Ready(Boolean(c.dynv6Configured));
+        const res = {
+          desecConfigured: Boolean(c.desecConfigured),
+          dynv6Configured: Boolean(c.dynv6Configured),
+        };
+        setServerDesecReady(res.desecConfigured);
+        setServerDynv6Ready(res.dynv6Configured);
+        return res;
       })
-      .catch(() => {});
-  }, [isDesecDomain, isDynv6Domain]);
+      .catch(() => ({ desecConfigured: false, dynv6Configured: false }));
+    capabilitiesPromiseRef.current = p;
+  }, [isDesecDomain, isDynv6Domain, onSaveDesecToken, onSaveDynv6Token]);
 
   useEffect(() => {
     getDnsRecordTypesRealTime()
@@ -570,6 +579,10 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
       }
     }
 
+    const resolvedCaps = capabilitiesPromiseRef.current
+      ? await capabilitiesPromiseRef.current
+      : { desecConfigured: serverDesecReady, dynv6Configured: serverDynv6Ready };
+
     if (isDesecDomain) {
       try {
         await syncDesecDnsRecordRealTime({
@@ -583,7 +596,7 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         syncStatus = 'propagated';
       } catch (err: any) {
         const msg = String(err?.message || '');
-        if (serverDesecReady || desecToken || !msg.toLowerCase().includes('missing in server environment')) {
+        if (resolvedCaps.desecConfigured || desecToken || !msg.toLowerCase().includes('missing in server environment')) {
           throw err;
         }
       }
@@ -603,7 +616,7 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         syncStatus = 'propagated';
       } catch (err: any) {
         const msg = String(err?.message || '');
-        if (serverDynv6Ready || dynv6Token || !msg.toLowerCase().includes('missing in server environment')) {
+        if (resolvedCaps.dynv6Configured || dynv6Token || !msg.toLowerCase().includes('missing in server environment')) {
           throw err;
         }
       }
@@ -716,12 +729,16 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
       setParsedBatch([]);
       setRawPasteText('');
       setShowPasteBox(false);
+      const isExternalReadOnly =
+        !hasCloudflareToken && !isDesecDomain && !isDynv6Domain && saved.syncStatus === 'saved';
       setNotice(
-        `${saved.type} record (${saved.host} -> ${saved.value}) ${
-          editTarget ? 'updated' : 'saved'
-        }${saved.resolvedProvider ? ` · Verified target: ${saved.resolvedProvider}` : ''}.`
+        isExternalReadOnly
+          ? `${saved.type} record (${saved.host} -> ${saved.value}) saved for tracking. Connect a Cloudflare Zone API Token or add this record at your external DNS host to propagate globally.`
+          : `${saved.type} record (${saved.host} -> ${saved.value}) ${
+              editTarget ? 'updated' : 'saved'
+            }${saved.resolvedProvider ? ` · Verified target: ${saved.resolvedProvider}` : ''}.`
       );
-      setTimeout(() => setNotice(''), 6000);
+      setTimeout(() => setNotice(''), 6500);
     } catch (err: any) {
       setError(err?.message || 'Could not save DNS record.');
     } finally {

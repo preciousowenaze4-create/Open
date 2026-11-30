@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import tls from 'tls';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import dotenv from 'dotenv';
 
 if (!process.env.VERCEL) {
@@ -366,10 +366,74 @@ function getDynv6EnvToken(): string {
   );
 }
 
+let cachedDesecSignupStatus: { open: boolean; checkedAt: number; reason?: string } | null = null;
+
+async function checkDesecSignupAvailable(): Promise<{ open: boolean; reason?: string }> {
+  const token = getDesecEnvToken();
+  if (!token) {
+    return { open: false, reason: 'DESEC_API_TOKEN is not configured.' };
+  }
+
+  const fifteenMin = 15 * 60 * 1000;
+  if (cachedDesecSignupStatus && Date.now() - cachedDesecSignupStatus.checkedAt < fifteenMin) {
+    return { open: cachedDesecSignupStatus.open, reason: cachedDesecSignupStatus.reason };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    // Probe suffix registration policy using an invalid underscore label so no real zone is ever created
+    const resp = await fetch('https://desec.io/api/v1/domains/', {
+      method: 'POST',
+      headers: {
+        Authorization: `Token ${token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'probe_policy_check.dedyn.io' }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    const text = await resp.text();
+    const low = text.toLowerCase();
+    if (low.includes('suspended') || resp.status === 403) {
+      cachedDesecSignupStatus = {
+        open: false,
+        checkedAt: Date.now(),
+        reason: 'Domain registration under dedyn.io is currently suspended by deSEC.',
+      };
+      return { open: false, reason: cachedDesecSignupStatus.reason };
+    }
+
+    cachedDesecSignupStatus = { open: true, checkedAt: Date.now() };
+    return { open: true };
+  } catch {
+    return { open: false, reason: 'Could not reach deSEC registration check.' };
+  }
+}
+
 function getDomainCapabilities() {
   return {
     desecConfigured: Boolean(getDesecEnvToken()),
     dynv6Configured: Boolean(getDynv6EnvToken()),
+    desecSignupOpen: cachedDesecSignupStatus ? cachedDesecSignupStatus.open : false,
+    geminiConfigured: Boolean(readEnvSecret('GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY')),
+    publicDnsActive: true,
+    perUserApis: ['vercel', 'cloudflare', 'dynv6_personal', 'desec_personal'],
+  };
+}
+
+async function getDomainCapabilitiesLive() {
+  const desecStatus = await checkDesecSignupAvailable();
+  return {
+    desecConfigured: Boolean(getDesecEnvToken()),
+    dynv6Configured: Boolean(getDynv6EnvToken()),
+    desecSignupOpen: desecStatus.open,
+    desecReason: desecStatus.reason,
+    geminiConfigured: Boolean(readEnvSecret('GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY')),
+    publicDnsActive: true,
+    perUserApis: ['vercel', 'cloudflare', 'dynv6_personal', 'desec_personal'],
   };
 }
 
@@ -599,9 +663,8 @@ async function checkRealDomainAvailability(
       }
     }
   } catch {
-    lookupSource = 'Registry Timeout';
     available = false;
-    dnsStatus = 'Retry Lookup';
+    dnsStatus = 'Unavailable';
   }
 
   return {
@@ -626,7 +689,12 @@ const OPEN_REGISTRIES_SET = new Set([
   '.vercel.app', '.netlify.app', '.onrender.com', '.fly.dev', '.up.railway.app',
 ]);
 
-async function getLiveSearchTargets(domainType: string, filterText: string, explicitExt: string) {
+async function getLiveSearchTargets(
+  domainType: string,
+  filterText: string,
+  explicitExt: string,
+  desecSignupOpen: boolean
+) {
   const catalog = await getLivePublicSuffixCatalog();
   const cleanFilter = filterText.trim().toLowerCase().replace(/^https?:\/\//i, '');
   const normalizedExt = cleanFilter
@@ -636,13 +704,22 @@ async function getLiveSearchTargets(domainType: string, filterText: string, expl
     : '';
   const targetExt = explicitExt || normalizedExt;
 
-  // When a specific extension or filter is chosen (e.g., .ng, .com, .dynv6.net), search ALL live suffixes (free + ICANN/country)
+  // Hide suspended deSEC registration unless specifically requested as .dedyn.io
+  const canClaimLive = (tld: string) =>
+    isDynv6Domain(tld) || (isDesecDomain(tld) && desecSignupOpen);
+
+  // Default search (no explicit extension/filter/category): show ONLY working 1-click live API domains
+  // so unclaimable/suspended extensions never show up broken on click.
   let targets = targetExt
     ? [...catalog.freeTargets, ...catalog.allTargets.filter((t) => !t.isFree)]
-    : catalog.freeTargets.filter((t) => t.isFree);
+    : domainType === 'tech_dev'
+      ? catalog.freeTargets.filter((t) => OPEN_REGISTRIES_SET.has(t.tld))
+      : domainType === 'all_open'
+        ? catalog.freeTargets.filter((t) => !isDesecDomain(t.tld) || desecSignupOpen)
+        : catalog.freeTargets.filter((t) => canClaimLive(t.tld));
 
   if (domainType === 'instant_live') {
-    targets = targets.filter((t) => isDynv6Domain(t.tld) || isDesecDomain(t.tld));
+    targets = targets.filter((t) => canClaimLive(t.tld));
   } else if (domainType === 'dynv6_core') {
     targets = targets.filter((t) => isDynv6Domain(t.tld));
   } else if (domainType === 'army_zones') {
@@ -650,7 +727,7 @@ async function getLiveSearchTargets(domainType: string, filterText: string, expl
   } else if (domainType === 'navy_zones') {
     targets = targets.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy');
   } else if (domainType === 'desec_live') {
-    targets = targets.filter((t) => t.tld === '.dedyn.io');
+    targets = desecSignupOpen ? targets.filter((t) => t.tld === '.dedyn.io') : [];
   } else if (domainType === 'tech_dev') {
     targets = targets.filter((t) => OPEN_REGISTRIES_SET.has(t.tld));
   }
@@ -665,9 +742,12 @@ async function getLiveSearchTargets(domainType: string, filterText: string, expl
         (t.tld.includes(cleanFilter) || t.providerLabel.toLowerCase().includes(cleanFilter))
     );
 
-    const combined = [...exactMatches, ...endsWithMatches, ...partialMatches];
+    const combined = [...exactMatches, ...endsWithMatches, ...partialMatches].filter(
+      (t) => !isDesecDomain(t.tld) || desecSignupOpen
+    );
     if (
       exactMatches.length === 0 &&
+      !isDesecDomain(targetExt) &&
       /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)
     ) {
       combined.unshift({
@@ -693,9 +773,12 @@ app.get('/api/domains/tlds/stats', async (_req, res) => {
 });
 
 app.get('/api/domains/tlds/catalog', async (_req, res) => {
-  const catalog = await getLivePublicSuffixCatalog();
+  const [catalog, caps] = await Promise.all([
+    getLivePublicSuffixCatalog(),
+    getDomainCapabilitiesLive(),
+  ]);
   const instant = catalog.freeTargets
-    .filter((t) => isDynv6Domain(t.tld) || isDesecDomain(t.tld))
+    .filter((t) => isDynv6Domain(t.tld) || (isDesecDomain(t.tld) && caps.desecSignupOpen))
     .map((t) => ({ ...t, group: 'instant' as const }));
   const openFree = catalog.freeTargets
     .filter((t) => !isDynv6Domain(t.tld) && !isDesecDomain(t.tld))
@@ -716,6 +799,8 @@ app.get('/api/domains/tlds/catalog', async (_req, res) => {
   res.json({
     source: 'IANA Root Zone & Mozilla Public Suffix List (Live)',
     totalCount: catalog.allTargets.length,
+    desecSignupOpen: caps.desecSignupOpen,
+    dynv6Configured: caps.dynv6Configured,
     instant,
     openFree,
     globalIcann,
@@ -736,14 +821,18 @@ app.get('/api/domains/search', async (req, res) => {
   }
 
   const filterText = ((req.query.tldFilter as string) || '').toLowerCase().trim();
-  const mode = req.query.mode === 'all' || Boolean(filterText) || Boolean(explicitExt) ? 'all' : 'free';
   const domainType = ((req.query.domainType as string) || '').trim();
+  const mode =
+    req.query.mode === 'all' || Boolean(filterText) || Boolean(explicitExt) || domainType === 'tech_dev'
+      ? 'all'
+      : 'free';
   const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
   const limit = Math.min(30, Math.max(10, parseInt((req.query.limit as string) || '24', 10) || 24));
   const rawCursor = req.query.cursor !== undefined ? parseInt(String(req.query.cursor), 10) : NaN;
   const startCursor = Number.isFinite(rawCursor) && rawCursor >= 0 ? rawCursor : (page - 1) * limit;
 
-  const targets = await getLiveSearchTargets(domainType, filterText, explicitExt);
+  const caps = await getDomainCapabilitiesLive();
+  const targets = await getLiveSearchTargets(domainType, filterText, explicitExt, caps.desecSignupOpen);
 
   if (targets.length === 0 || startCursor >= targets.length) {
     return res.json({
@@ -792,11 +881,14 @@ app.get('/api/domains/search', async (req, res) => {
     for (let i = 0; i < batchChecks.length; i++) {
       idx += 1;
       scanned += 1;
-      if (batchChecks[i].available && (mode === 'all' || batchChecks[i].isFree)) {
-        availableResults.push(batchChecks[i]);
-        if (availableResults.length >= limit) {
-          break;
-        }
+      const item = batchChecks[i];
+      if (!item.available) continue;
+      // Hide unclaimable/suspended entries upfront in default search
+      if (mode === 'free' && item.registrationType !== 'live_api') continue;
+      if (item.tld === '.dedyn.io' && !caps.desecSignupOpen) continue;
+      availableResults.push(item);
+      if (availableResults.length >= limit) {
+        break;
       }
     }
   }
@@ -1038,8 +1130,8 @@ app.get('/api/domains/ssl-check', async (req, res) => {
   res.json(result);
 });
 
-app.get('/api/domains/capabilities', (_req, res) => {
-  res.json(getDomainCapabilities());
+app.get('/api/domains/capabilities', async (_req, res) => {
+  res.json(await getDomainCapabilitiesLive());
 });
 
 async function dynv6Fetch(endpoint: string, token: string, options: RequestInit = {}) {
@@ -1305,9 +1397,18 @@ app.post('/api/domains/provision', async (req, res) => {
         message: `${cleanDomain} is now LIVE on global DNS (ns1.desec.io, ns2.desec.org)!`,
       });
     } catch (err: any) {
+      const msg = String(err?.message || 'Could not provision domain on deSEC.');
+      if (msg.toLowerCase().includes('suspended')) {
+        cachedDesecSignupStatus = {
+          open: false,
+          checkedAt: Date.now(),
+          reason: msg,
+        };
+      }
       return res.status(400).json({
         provisionedLive: false,
-        error: err.message || 'Could not provision domain on deSEC.',
+        desecSuspended: msg.toLowerCase().includes('suspended'),
+        error: msg,
       });
     }
   }
@@ -2946,9 +3047,12 @@ async function vercelFetch(endpoint: string, token: string, options: RequestInit
 }
 
 app.post('/api/vercel/projects', async (req, res) => {
-  const token = String(req.body?.vercelToken || readEnvSecret('VERCEL_API_TOKEN', 'VERCEL_TOKEN')).trim();
+  const token = String(req.body?.vercelToken || '').trim();
   if (!token || token.length < 10) {
-    return res.status(400).json({ error: 'Paste your Vercel API Token to load your Vercel projects.' });
+    return res.status(400).json({
+      error:
+        'Paste your own Vercel API Token (vercel.com/account/tokens) so you only load and connect projects in your personal Vercel account.',
+    });
   }
   try {
     const data = await vercelFetch('/v9/projects?limit=30', token);
@@ -2978,13 +3082,16 @@ app.post('/api/vercel/connect-domain', async (req, res) => {
   } = req.body || {};
 
   const cleanDomain = cleanDomainInput(domain);
-  const vToken = String(vercelToken || readEnvSecret('VERCEL_API_TOKEN', 'VERCEL_TOKEN')).trim();
+  const vToken = String(vercelToken || '').trim();
 
   if (!cleanDomain) {
     return res.status(400).json({ error: 'Valid domain name is required.' });
   }
   if (!projectId || !vToken) {
-    return res.status(400).json({ error: 'Vercel API Token and Project selection are required.' });
+    return res.status(400).json({
+      error:
+        'Your personal Vercel API Token and Project selection are required. Every user connects their own Vercel account.',
+    });
   }
 
   try {
@@ -3141,8 +3248,199 @@ app.post('/api/vercel/connect-domain', async (req, res) => {
   }
 });
 
+type SiteStyleType = 'startup' | 'business' | 'portfolio' | 'coming_soon';
+
+function escapeHtmlSafe(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildResponsiveFallbackHtml(params: {
+  domain: string;
+  title: string;
+  description: string;
+  ownerName: string;
+  style: SiteStyleType;
+}): string {
+  const safeTitle = escapeHtmlSafe(params.title);
+  const safeDomain = escapeHtmlSafe(params.domain);
+  const safeDesc = escapeHtmlSafe(params.description);
+  const safeOwner = escapeHtmlSafe(params.ownerName || 'Creator');
+
+  const accentBadge =
+    params.style === 'portfolio'
+      ? 'Creator Showcase'
+      : params.style === 'coming_soon'
+        ? 'Launching Soon'
+        : params.style === 'business'
+          ? 'Official Portal'
+          : 'Cloud Platform';
+
+  const heroCta =
+    params.style === 'coming_soon'
+      ? 'Get Early Access'
+      : params.style === 'portfolio'
+        ? 'Explore Work'
+        : 'Get Started';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle} — ${safeDomain}</title>
+  <meta name="description" content="${safeDesc}" />
+  <meta property="og:title" content="${safeTitle}" />
+  <meta property="og:description" content="${safeDesc}" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased">
+  <header class="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-10">
+    <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <span class="w-8 h-8 rounded-lg bg-blue-600 text-white font-bold text-sm flex items-center justify-center">${safeTitle.slice(0, 1).toUpperCase() || 'O'}</span>
+        <span class="font-bold tracking-tight text-white">${safeTitle}</span>
+      </div>
+      <span class="text-xs font-mono text-emerald-400">${safeDomain}</span>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-5xl mx-auto w-full px-6 py-16 space-y-16">
+    <section class="max-w-3xl space-y-6">
+      <span class="inline-block px-3 py-1 rounded-md bg-blue-500/10 border border-blue-500/30 text-blue-300 text-xs font-semibold uppercase tracking-wider">${accentBadge}</span>
+      <h1 class="text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">${safeTitle}</h1>
+      <p class="text-base sm:text-lg text-slate-300 leading-relaxed">${safeDesc}</p>
+      <div class="flex flex-wrap items-center gap-3 pt-2">
+        <a href="#features" class="px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-xl transition-colors">${heroCta}</a>
+        <a href="#contact" class="px-6 py-3 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-sm font-semibold rounded-xl transition-colors">Contact ${safeOwner}</a>
+      </div>
+    </section>
+
+    <section id="features" class="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div class="p-6 bg-slate-900/90 border border-slate-800 rounded-2xl space-y-2">
+        <div class="text-xs font-semibold text-blue-400 uppercase tracking-wider">Global DNS</div>
+        <h2 class="text-lg font-bold text-white">Verified Domain Routing</h2>
+        <p class="text-sm text-slate-400">Configured on ${safeDomain} with clean edge propagation and full HTTPS readiness.</p>
+      </div>
+      <div class="p-6 bg-slate-900/90 border border-slate-800 rounded-2xl space-y-2">
+        <div class="text-xs font-semibold text-emerald-400 uppercase tracking-wider">Responsive</div>
+        <h2 class="text-lg font-bold text-white">Mobile &amp; Desktop Fast</h2>
+        <p class="text-sm text-slate-400">Lightweight single-document architecture designed to load quickly anywhere in the world.</p>
+      </div>
+      <div class="p-6 bg-slate-900/90 border border-slate-800 rounded-2xl space-y-2">
+        <div class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Custom Domain</div>
+        <h2 class="text-lg font-bold text-white">Always Connected</h2>
+        <p class="text-sm text-slate-400">Managed continuously through OpenHost DNS and persistent cloud hosting.</p>
+      </div>
+    </section>
+
+    <section id="contact" class="p-8 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div>
+        <h2 class="text-xl font-bold text-white">Built for ${safeDomain}</h2>
+        <p class="text-sm text-slate-400 mt-1">Published and maintained by ${safeOwner}.</p>
+      </div>
+      <a href="/" class="px-5 py-2.5 bg-white text-slate-950 font-semibold text-xs rounded-xl hover:bg-slate-200 transition-colors self-start sm:self-auto">Manage in Client Area</a>
+    </section>
+  </main>
+
+  <footer class="border-t border-slate-800/80 py-6 text-center text-xs text-slate-500">
+    &copy; ${new Date().getFullYear()} ${safeTitle} · ${safeDomain}
+  </footer>
+</body>
+</html>`;
+}
+
+async function generateSiteHtmlWithFailover(params: {
+  domain: string;
+  businessName: string;
+  description: string;
+  ownerName: string;
+  style: SiteStyleType;
+}): Promise<{ htmlContent: string; engine: string }> {
+  const aiClient = getGeminiClient();
+  if (!aiClient) {
+    return {
+      htmlContent: buildResponsiveFallbackHtml({
+        domain: params.domain,
+        title: params.businessName,
+        description: params.description,
+        ownerName: params.ownerName,
+        style: params.style,
+      }),
+      engine: 'instant-template',
+    };
+  }
+
+  const prompt = `Create a fast, clean, modern, mobile-ready, SEO-optimised single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"></script>) for the live domain "${params.domain}".
+Style Focus: ${params.style}
+Business / App Name: ${params.businessName}
+Owner / Brand Lead: ${params.ownerName}
+Description: ${params.description}
+Requirements: Include crisp navigation with domain badge, compelling hero section, 3 concrete feature cards tailored to this exact project, an informative section, a contact/CTA block, and a clean footer. Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>.`;
+
+  const totalDeadline = Date.now() + 6200;
+  const attempts: Array<{ model: string; useLowThinking: boolean }> = [
+    { model: 'gemini-4-hydrogen', useLowThinking: true },
+    { model: 'gemini-3.1-flash-lite', useLowThinking: false },
+  ];
+
+  for (const attempt of attempts) {
+    const remainingMs = totalDeadline - Date.now();
+    if (remainingMs < 900) break;
+    const stepTimeoutMs = Math.min(3800, remainingMs);
+
+    try {
+      const reqPromise = aiClient.models.generateContent({
+        model: attempt.model,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Output ONLY clean, complete, valid single-file HTML5 starting with <!DOCTYPE html>. Never include markdown fences or explanations.',
+          ...(attempt.useLowThinking
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+        },
+      });
+
+      const aiRes = await Promise.race([
+        reqPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`${attempt.model} timeout`)), stepTimeoutMs)
+        ),
+      ]);
+
+      const rawText = String(aiRes?.text || '')
+        .replace(/^```html\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      if (rawText.startsWith('<!DOCTYPE html') || rawText.startsWith('<html')) {
+        return { htmlContent: rawText, engine: attempt.model };
+      }
+    } catch {
+      // Automatically switch to backup Gemini model or instant built-in template silently
+    }
+  }
+
+  return {
+    htmlContent: buildResponsiveFallbackHtml({
+      domain: params.domain,
+      title: params.businessName,
+      description: params.description,
+      ownerName: params.ownerName,
+      style: params.style,
+    }),
+    engine: 'instant-template',
+  };
+}
+
 app.post('/api/sites/build', async (req, res) => {
-  const { domain, businessName, description, ownerName } = req.body || {};
+  const { domain, businessName, description, ownerName, style, customHtml } = req.body || {};
   if (!domain || typeof domain !== 'string') {
     return res.status(400).json({ error: 'Domain name is required to build a website.' });
   }
@@ -3152,69 +3450,38 @@ app.post('/api/sites/build', async (req, res) => {
     return res.status(400).json({ error: 'Invalid domain format.' });
   }
 
-  let htmlContent = '';
-  const aiClient = getGeminiClient();
-  if (aiClient) {
-    try {
-      const aiRes = await aiClient.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Create a clean, modern, mobile-ready, SEO-optimised single-file HTML5 website using Tailwind CSS CDN (<script src="https://cdn.tailwindcss.com"></script>) for the free domain "${cleanDomain}".
-Business / App Name: ${businessName || cleanDomain}
-Owner: ${ownerName || 'Creator'}
-Description: ${description || 'Modern web application and digital presence'}
-Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>.`,
-      });
-      const generated = (aiRes.text || '')
-        .replace(/^```html\s*/i, '')
-        .replace(/^```\s*/i, '')
-        .replace(/\s*```$/, '')
-        .trim();
-      if (generated.startsWith('<!DOCTYPE html') || generated.startsWith('<html')) {
-        htmlContent = generated;
-      }
-    } catch (err) {
-      console.warn('Gemini site generation fallback:', err);
-    }
-  }
-
-  const cleanTitle = String(businessName || cleanDomain).trim();
+  const cleanTitle = String(businessName || cleanDomain).trim().slice(0, 120);
   const cleanDescription = String(
     description || 'Live open-world website hosted free with SSL and global edge readiness.'
-  ).trim();
+  )
+    .trim()
+    .slice(0, 500);
+  const cleanOwner = String(ownerName || 'Creator').trim().slice(0, 100);
+  const cleanStyle: SiteStyleType = ['startup', 'business', 'portfolio', 'coming_soon'].includes(
+    String(style || '')
+  )
+    ? (style as SiteStyleType)
+    : 'startup';
 
-  if (!htmlContent) {
-    const escHtml = (val: string) =>
-      val
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    const safeTitle = escHtml(cleanTitle);
-    const safeDomain = escHtml(cleanDomain);
-    const safeDesc = escHtml(cleanDescription);
-    htmlContent = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeTitle}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-6 font-sans">
-  <div class="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8">
-    <p class="text-xs font-mono text-emerald-400 mb-2">${safeDomain}</p>
-    <h1 class="text-3xl font-bold mb-3">${safeTitle}</h1>
-    <p class="text-slate-300 text-sm mb-6 leading-relaxed">${safeDesc}</p>
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6 text-xs">
-      <div class="p-4 bg-slate-950 rounded-xl border border-slate-800"><strong class="block text-white mb-1">Mobile-ready</strong>Responsive layout</div>
-      <div class="p-4 bg-slate-950 rounded-xl border border-slate-800"><strong class="block text-white mb-1">SEO-optimised</strong>Clean semantic HTML</div>
-      <div class="p-4 bg-slate-950 rounded-xl border border-slate-800"><strong class="block text-white mb-1">Free SSL</strong>Global edge ready</div>
-    </div>
-    <a href="/" class="inline-block px-5 py-2.5 bg-blue-600 text-white text-xs font-semibold rounded-lg">Manage in Client Area</a>
-  </div>
-</body>
-</html>`;
+  let htmlContent = '';
+  let generationEngine = 'custom-html';
+
+  if (typeof customHtml === 'string' && customHtml.trim().length >= 20) {
+    const trimmed = customHtml.trim();
+    htmlContent =
+      trimmed.toLowerCase().startsWith('<!doctype') || trimmed.toLowerCase().startsWith('<html')
+        ? trimmed
+        : `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>${escapeHtmlSafe(cleanTitle)}</title></head><body>${trimmed}</body></html>`;
+  } else {
+    const generated = await generateSiteHtmlWithFailover({
+      domain: cleanDomain,
+      businessName: cleanTitle,
+      description: cleanDescription,
+      ownerName: cleanOwner,
+      style: cleanStyle,
+    });
+    htmlContent = generated.htmlContent;
+    generationEngine = generated.engine;
   }
 
   publishedSites[cleanDomain] = {
@@ -3233,6 +3500,7 @@ Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>
     title: cleanTitle,
     description: cleanDescription,
     htmlContent,
+    engine: generationEngine,
   });
 });
 

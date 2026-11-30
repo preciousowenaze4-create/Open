@@ -433,9 +433,9 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectDomainAction(d, 'manage_nameservers')}
-                          className="text-amber-700 hover:underline font-medium cursor-pointer"
+                          className="text-blue-700 hover:underline font-medium cursor-pointer"
                         >
-                          Set Nameservers
+                          Configure Nameservers
                         </button>
                       )}
                       {d.vercelProjectName && (

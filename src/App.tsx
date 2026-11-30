@@ -52,6 +52,7 @@ import {
   AffiliatesView,
   BillingView,
   ServicesView,
+  AccountAndApisView,
 } from './components/PortalSections';
 import { CheckCircle2, ExternalLink, X } from 'lucide-react';
 
@@ -73,6 +74,7 @@ const PERSISTABLE_SECTIONS: Set<PortalSection> = new Set([
   'support',
   'affiliates',
   'store',
+  'account',
 ]);
 
 function PortalAppContent() {
@@ -98,6 +100,7 @@ function PortalAppContent() {
   const [cloudflareModalDomain, setCloudflareModalDomain] = useState<DomainRecord | null | undefined>(
     undefined
   );
+  const [cloudflareModalPrefill, setCloudflareModalPrefill] = useState<string>('');
   const [acquiringDomain, setAcquiringDomain] = useState<string | null>(null);
   const [toast, setToast] = useState('');
   const [toastLink, setToastLink] = useState('');
@@ -214,7 +217,9 @@ function PortalAppContent() {
     }
 
     try {
-      const savedTokens = sessionStorage.getItem(`openhost_tokens_${uid}`);
+      const savedTokens =
+        localStorage.getItem(`openhost_tokens_${uid}`) ||
+        sessionStorage.getItem(`openhost_tokens_${uid}`);
       if (savedTokens) {
         const parsed = JSON.parse(savedTokens);
         if (parsed?.sessionTokensByDomain && typeof parsed.sessionTokensByDomain === 'object') {
@@ -225,13 +230,13 @@ function PortalAppContent() {
         if (typeof parsed?.vercelToken === 'string') setVercelToken(parsed.vercelToken);
       }
     } catch {
-      // ignore invalid session storage
+      // ignore invalid token storage
     }
 
     setHydratedUserId(uid);
   }, [supabaseUser?.id]);
 
-  // Save workspace view to localStorage & provider tokens to sessionStorage
+  // Save workspace view and user-owned provider tokens persistently to localStorage + sessionStorage
   useEffect(() => {
     if (!hydratedUserId) return;
     try {
@@ -246,16 +251,19 @@ function PortalAppContent() {
 
   useEffect(() => {
     if (!hydratedUserId) return;
+    const serialized = JSON.stringify({
+      sessionTokensByDomain,
+      desecToken,
+      dynv6Token,
+      vercelToken,
+    });
     try {
-      sessionStorage.setItem(
-        `openhost_tokens_${hydratedUserId}`,
-        JSON.stringify({
-          sessionTokensByDomain,
-          desecToken,
-          dynv6Token,
-          vercelToken,
-        })
-      );
+      localStorage.setItem(`openhost_tokens_${hydratedUserId}`, serialized);
+    } catch {
+      // ignore quota error
+    }
+    try {
+      sessionStorage.setItem(`openhost_tokens_${hydratedUserId}`, serialized);
     } catch {
       // ignore quota error
     }
@@ -494,7 +502,7 @@ function PortalAppContent() {
     setActiveSection(section);
   };
 
-  // Tap "Get Domain" -> Persist in Supabase (domains + orders), update Shop, route to My Domains & DNS setup
+  // Tap "Get Domain" -> Provision live DNS zone remotely FIRST, then persist to Supabase
   const handleGetDomain = async (result: DomainSearchResult) => {
     const supabase = getSupabaseClient();
     if (!supabase || !supabaseUser) return;
@@ -508,33 +516,35 @@ function PortalAppContent() {
       return;
     }
 
+    if (result.registrationType !== 'live_api') {
+      setToast(
+        `${result.domain} must be registered at its external registry first. Register it there, then click "Connect Existing".`
+      );
+      setTimeout(() => setToast(''), 6000);
+      return;
+    }
+
     setAcquiringDomain(result.domain);
     const domainId = `dom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nextYear = `${new Date().getFullYear() + 1}-12-31`;
-    const isLiveApi = result.registrationType === 'live_api';
 
     try {
-      let liveNameservers: string[] = [];
-      let resolvedProvider = result.providerLabel;
+      const prov = await provisionLiveDomainRealTime({
+        domain: result.domain,
+        desecToken: desecToken || undefined,
+        dynv6Token: dynv6Token || undefined,
+      });
 
-      if (isLiveApi) {
-        const prov = await provisionLiveDomainRealTime({
-          domain: result.domain,
-          desecToken: desecToken || undefined,
-          dynv6Token: dynv6Token || undefined,
-        });
-
-        if (!prov?.provisionedLive) {
-          throw new Error(
-            prov?.message ||
-              `${result.domain} could not be registered live on global DNS. Try another available live domain.`
-          );
-        }
-
-        liveNameservers = Array.isArray(prov.nameservers) ? prov.nameservers : [];
-        if (prov.provider) resolvedProvider = prov.provider;
+      if (!prov?.provisionedLive) {
+        throw new Error(
+          prov?.message ||
+            `${result.domain} could not be registered live on global DNS. Try another available domain.`
+        );
       }
+
+      const liveNameservers: string[] = Array.isArray(prov.nameservers) ? prov.nameservers : [];
+      const resolvedProvider = prov.provider || result.providerLabel;
 
       const { data: domainRow, error: domErr } = await supabase
         .from('domains')
@@ -545,9 +555,10 @@ function PortalAppContent() {
           name: result.name,
           tld: result.tld,
           provider_label: resolvedProvider,
-          status: isLiveApi ? 'active' : 'pending_dns',
+          status: 'active',
           nameserver_mode: 'default',
           nameservers: liveNameservers,
+          cloudflare_account_label: resolvedProvider,
           registrar_lock: true,
           expires_at: nextYear,
           auto_renew: true,
@@ -581,28 +592,14 @@ function PortalAppContent() {
       setOrders((prev) => [mappedOrder, ...prev]);
       setActiveDomainId(domainId);
 
-      if (isLiveApi) {
-        setToast(
-          `${result.domain} is LIVE globally (${liveNameservers.join(', ')}). Copy it or add Vercel/hosting DNS records below.`
-        );
-        setTimeout(() => setToast(''), 7000);
-        setActiveSection('manage_dns');
-      } else if (result.registrationType === 'icann_registrar') {
-        setToast(
-          `Added ${result.domain} to your portal. Connect your Cloudflare/registrar nameservers or add DNS records to verify it.`
-        );
-        setTimeout(() => setToast(''), 7000);
-        setActiveSection('manage_nameservers');
-      } else {
-        setToast(
-          `Added ${result.domain} ($0.00 Free). Connect Cloudflare DNS or set nameservers to take it live.`
-        );
-        setTimeout(() => setToast(''), 7000);
-        setActiveSection('manage_nameservers');
-      }
+      setToast(
+        `${result.domain} is LIVE globally (${liveNameservers.join(', ')}). Copy it or add Vercel/hosting DNS records below.`
+      );
+      setTimeout(() => setToast(''), 7000);
+      setActiveSection('manage_dns');
     } catch (err: any) {
-      setToast(err?.message || 'Could not add domain right now. Please try another name.');
-      setTimeout(() => setToast(''), 5500);
+      setToast(err?.message || 'Could not register domain on live DNS right now.');
+      setTimeout(() => setToast(''), 6000);
     } finally {
       setAcquiringDomain(null);
     }
@@ -892,6 +889,10 @@ function PortalAppContent() {
         {activeSection === 'register_domain' && (
           <SearchView
             onGetDomain={handleGetDomain}
+            onConnectExistingDomain={(domainName) => {
+              setCloudflareModalPrefill(domainName);
+              setCloudflareModalDomain(null);
+            }}
             acquiringDomain={acquiringDomain}
             onNavigate={handleSelectSection}
             ownedDomains={domains.map((d) => d.domain)}
@@ -966,12 +967,42 @@ function PortalAppContent() {
         {activeSection === 'affiliates' && (
           <AffiliatesView profile={profile} onNavigate={handleSelectSection} />
         )}
+
+        {activeSection === 'account' && (
+          <AccountAndApisView
+            profile={profile}
+            onProfileUpdated={setProfile}
+            onNavigate={handleSelectSection}
+            vercelToken={vercelToken}
+            onSaveVercelToken={setVercelToken}
+            dynv6Token={dynv6Token}
+            onSaveDynv6Token={setDynv6Token}
+            desecToken={desecToken}
+            onSaveDesecToken={setDesecToken}
+            onClearAllPersonalTokens={() => {
+              setSessionTokensByDomain({});
+              setVercelToken('');
+              setDynv6Token('');
+              setDesecToken('');
+              const uid = hydratedUserId || supabaseUser?.id || '';
+              if (uid) {
+                try {
+                  localStorage.removeItem(`openhost_tokens_${uid}`);
+                  sessionStorage.removeItem(`openhost_tokens_${uid}`);
+                } catch {
+                  // ignore storage errors
+                }
+              }
+            }}
+          />
+        )}
       </main>
 
       {cloudflareModalDomain !== undefined && (
         <CloudflareConnectModal
           domains={domains}
           initialDomain={cloudflareModalDomain}
+          initialCustomDomain={cloudflareModalPrefill}
           sessionTokensByDomain={sessionTokensByDomain}
           desecToken={desecToken}
           dynv6Token={dynv6Token}
@@ -980,7 +1011,10 @@ function PortalAppContent() {
           onDomainUpdated={handleDomainUpdated}
           onOrderCreated={handleOrderCreated}
           onOrderUpdated={handleOrderUpdated}
-          onClose={() => setCloudflareModalDomain(undefined)}
+          onClose={() => {
+            setCloudflareModalDomain(undefined);
+            setCloudflareModalPrefill('');
+          }}
         />
       )}
 

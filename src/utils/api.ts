@@ -443,6 +443,10 @@ async function checkDomainViaGoogleDoH(
 export async function getDomainCapabilitiesRealTime(): Promise<{
   desecConfigured: boolean;
   dynv6Configured: boolean;
+  desecSignupOpen: boolean;
+  geminiConfigured: boolean;
+  publicDnsActive: boolean;
+  perUserApis: string[];
   apiReachable: boolean;
 }> {
   try {
@@ -456,10 +460,24 @@ export async function getDomainCapabilitiesRealTime(): Promise<{
     return {
       desecConfigured: Boolean(data?.desecConfigured),
       dynv6Configured: Boolean(data?.dynv6Configured),
+      desecSignupOpen: Boolean(data?.desecSignupOpen),
+      geminiConfigured: Boolean(data?.geminiConfigured),
+      publicDnsActive: data?.publicDnsActive !== false,
+      perUserApis: Array.isArray(data?.perUserApis)
+        ? data.perUserApis
+        : ['vercel', 'cloudflare', 'dynv6_personal', 'desec_personal'],
       apiReachable: true,
     };
   } catch {
-    return { desecConfigured: false, dynv6Configured: false, apiReachable: false };
+    return {
+      desecConfigured: false,
+      dynv6Configured: false,
+      desecSignupOpen: false,
+      geminiConfigured: false,
+      publicDnsActive: true,
+      perUserApis: ['vercel', 'cloudflare', 'dynv6_personal', 'desec_personal'],
+      apiReachable: false,
+    };
   }
 }
 
@@ -595,6 +613,8 @@ export interface TldCatalogItem {
 export interface TldCatalogResponse {
   source: string;
   totalCount: number;
+  desecSignupOpen?: boolean;
+  dynv6Configured?: boolean;
   instant: TldCatalogItem[];
   openFree: TldCatalogItem[];
   globalIcann: TldCatalogItem[];
@@ -614,7 +634,7 @@ export async function getTldCatalogRealTime(): Promise<TldCatalogResponse> {
 
   const catalog = await loadBrowserPublicSuffixCatalog();
   const instant: TldCatalogItem[] = catalog.freeTargets
-    .filter((t) => isDynv6DomainClient(t.tld) || isDesecDomainClient(t.tld))
+    .filter((t) => isDynv6DomainClient(t.tld))
     .map((t) => ({ ...t, group: 'instant' }));
   const openFree: TldCatalogItem[] = catalog.freeTargets
     .filter((t) => !isDynv6DomainClient(t.tld) && !isDesecDomainClient(t.tld))
@@ -633,6 +653,7 @@ export async function getTldCatalogRealTime(): Promise<TldCatalogResponse> {
   return {
     source: 'Mozilla Public Suffix List (Live)',
     totalCount: catalog.allTargets.length,
+    desecSignupOpen: false,
     instant,
     openFree,
     globalIcann,
@@ -684,14 +705,17 @@ export async function searchDomainsRealTime(params: {
       signal: params.signal,
       cache: 'no-store',
     });
-    const effectiveMode = data.mode === 'all' || hasFilterOrAll ? 'all' : 'free';
+    const effectiveMode =
+      data.mode === 'all' || hasFilterOrAll || params.domainType === 'tech_dev' ? 'all' : 'free';
     return {
       ...data,
       cursor: typeof data.cursor === 'number' ? data.cursor : startCursor,
       nextCursor: typeof data.nextCursor === 'number' ? data.nextCursor : startCursor + params.limit,
       results: Array.isArray(data.results)
         ? data.results.filter(
-            (r: DomainSearchResult) => r.available && (effectiveMode === 'all' || r.isFree)
+            (r: DomainSearchResult) =>
+              r.available &&
+              (effectiveMode === 'all' || r.registrationType === 'live_api')
           )
         : [],
     };
@@ -717,22 +741,23 @@ export async function searchDomainsRealTime(params: {
         : `.${filterLow}`
       : '';
     const targetExt = explicitExt || normalizedExt;
-    const includeAllMode = params.mode === 'all' || Boolean(targetExt);
+    const includeAllMode =
+      params.mode === 'all' || Boolean(targetExt) || params.domainType === 'tech_dev';
 
-    let targets = includeAllMode
+    let targets = targetExt
       ? [...catalog.freeTargets, ...catalog.allTargets.filter((t) => !t.isFree)]
-      : [...catalog.freeTargets];
+      : params.domainType === 'tech_dev'
+        ? catalog.freeTargets.filter((t) => OPEN_REGISTRIES_BROWSER_SET.has(t.tld))
+        : catalog.freeTargets.filter((t) => isDynv6DomainClient(t.tld));
 
-    if (params.domainType === 'instant_live') {
-      targets = targets.filter((t) => isDynv6DomainClient(t.tld) || isDesecDomainClient(t.tld));
-    } else if (params.domainType === 'dynv6_core') {
+    if (params.domainType === 'instant_live' || params.domainType === 'dynv6_core') {
       targets = targets.filter((t) => isDynv6DomainClient(t.tld));
     } else if (params.domainType === 'army_zones') {
       targets = targets.filter((t) => t.tld === '.dns.army' || t.tld === '.v6.army');
     } else if (params.domainType === 'navy_zones') {
       targets = targets.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy');
     } else if (params.domainType === 'desec_live') {
-      targets = targets.filter((t) => t.tld === '.dedyn.io');
+      targets = [];
     } else if (params.domainType === 'tech_dev') {
       targets = targets.filter((t) => OPEN_REGISTRIES_BROWSER_SET.has(t.tld));
     }
@@ -746,8 +771,14 @@ export async function searchDomainsRealTime(params: {
           !t.tld.endsWith(targetExt) &&
           (t.tld.includes(filterLow) || t.providerLabel.toLowerCase().includes(filterLow))
       );
-      targets = [...exactMatches, ...endsWithMatches, ...partialMatches];
-      if (exactMatches.length === 0 && /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)) {
+      targets = [...exactMatches, ...endsWithMatches, ...partialMatches].filter(
+        (t) => !isDesecDomainClient(t.tld)
+      );
+      if (
+        exactMatches.length === 0 &&
+        !isDesecDomainClient(targetExt) &&
+        /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)
+      ) {
         targets.unshift({
           tld: targetExt,
           isFree: false,
@@ -798,11 +829,12 @@ export async function searchDomainsRealTime(params: {
       for (let i = 0; i < batchChecks.length; i++) {
         idx += 1;
         scanned += 1;
-        if (batchChecks[i].available && (includeAllMode || batchChecks[i].isFree)) {
-          availableResults.push(batchChecks[i]);
-          if (availableResults.length >= params.limit) {
-            break;
-          }
+        const item = batchChecks[i];
+        if (!item.available) continue;
+        if (!includeAllMode && item.registrationType !== 'live_api') continue;
+        availableResults.push(item);
+        if (availableResults.length >= params.limit) {
+          break;
         }
       }
     }
@@ -1277,11 +1309,98 @@ export async function connectVercelDomainRealTime(payload: {
   });
 }
 
+export type SiteStyleOption = 'startup' | 'business' | 'portfolio' | 'coming_soon';
+
+function escapeHtmlClientSafe(val: string): string {
+  return String(val || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildClientFallbackHtml(params: {
+  domain: string;
+  businessName: string;
+  description: string;
+  ownerName: string;
+  style?: SiteStyleOption;
+}): string {
+  const safeTitle = escapeHtmlClientSafe(params.businessName || params.domain);
+  const safeDomain = escapeHtmlClientSafe(params.domain);
+  const safeDesc = escapeHtmlClientSafe(params.description || 'Mobile-ready cloud website with custom domain routing.');
+  const safeOwner = escapeHtmlClientSafe(params.ownerName || 'Creator');
+  const badge =
+    params.style === 'portfolio'
+      ? 'Creator Showcase'
+      : params.style === 'coming_soon'
+        ? 'Launching Soon'
+        : params.style === 'business'
+          ? 'Official Portal'
+          : 'Cloud Platform';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle} — ${safeDomain}</title>
+  <meta name="description" content="${safeDesc}" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased">
+  <header class="border-b border-slate-800/80 bg-slate-950/90 sticky top-0 z-10">
+    <div class="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <span class="w-8 h-8 rounded-lg bg-blue-600 text-white font-bold text-sm flex items-center justify-center">${safeTitle.slice(0, 1).toUpperCase() || 'O'}</span>
+        <span class="font-bold tracking-tight text-white">${safeTitle}</span>
+      </div>
+      <span class="text-xs font-mono text-emerald-400">${safeDomain}</span>
+    </div>
+  </header>
+  <main class="flex-1 max-w-5xl mx-auto w-full px-6 py-16 space-y-14">
+    <section class="max-w-3xl space-y-5">
+      <span class="inline-block px-3 py-1 rounded-md bg-blue-500/10 border border-blue-500/30 text-blue-300 text-xs font-semibold uppercase tracking-wider">${badge}</span>
+      <h1 class="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">${safeTitle}</h1>
+      <p class="text-base sm:text-lg text-slate-300 leading-relaxed">${safeDesc}</p>
+      <div class="flex flex-wrap gap-3 pt-2">
+        <a href="#features" class="px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-xl">Explore Features</a>
+        <a href="/" class="px-6 py-3 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-sm font-semibold rounded-xl">Managed by ${safeOwner}</a>
+      </div>
+    </section>
+    <section id="features" class="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div class="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-2">
+        <div class="text-xs font-semibold text-blue-400 uppercase tracking-wider">Global DNS</div>
+        <h2 class="text-lg font-bold text-white">Verified Domain Routing</h2>
+        <p class="text-sm text-slate-400">Configured on ${safeDomain} with clean edge propagation and full HTTPS readiness.</p>
+      </div>
+      <div class="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-2">
+        <div class="text-xs font-semibold text-emerald-400 uppercase tracking-wider">Responsive</div>
+        <h2 class="text-lg font-bold text-white">Mobile &amp; Desktop Fast</h2>
+        <p class="text-sm text-slate-400">Lightweight single-document architecture built to load reliably everywhere.</p>
+      </div>
+      <div class="p-6 bg-slate-900 border border-slate-800 rounded-2xl space-y-2">
+        <div class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Custom Domain</div>
+        <h2 class="text-lg font-bold text-white">Always Connected</h2>
+        <p class="text-sm text-slate-400">Managed continuously through OpenHost DNS and persistent cloud hosting.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="border-t border-slate-800/80 py-6 text-center text-xs text-slate-500">
+    &copy; ${new Date().getFullYear()} ${safeTitle} · ${safeDomain}
+  </footer>
+</body>
+</html>`;
+}
+
 export async function buildWebsiteRealTime(payload: {
   domain: string;
   businessName: string;
   description: string;
   ownerName: string;
+  style?: SiteStyleOption;
+  customHtml?: string;
 }): Promise<{
   success: boolean;
   siteUrl: string;
@@ -1289,12 +1408,43 @@ export async function buildWebsiteRealTime(payload: {
   title: string;
   description: string;
   htmlContent: string;
+  engine?: string;
 }> {
-  return await fetchJson('/api/sites/build', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  const cleanDomain = cleanDomainHost(payload.domain);
+  const cleanTitle = (payload.businessName || cleanDomain).trim();
+  const cleanDesc =
+    (payload.description || 'Live open-world website hosted free with SSL and global edge readiness.').trim();
+
+  try {
+    return await fetchJson('/api/sites/build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    const trimmedCustom = String(payload.customHtml || '').trim();
+    const htmlContent =
+      trimmedCustom.length >= 20
+        ? trimmedCustom.toLowerCase().startsWith('<!doctype') || trimmedCustom.toLowerCase().startsWith('<html')
+          ? trimmedCustom
+          : `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>${escapeHtmlClientSafe(cleanTitle)}</title></head><body>${trimmedCustom}</body></html>`
+        : buildClientFallbackHtml({
+            domain: cleanDomain,
+            businessName: cleanTitle,
+            description: cleanDesc,
+            ownerName: payload.ownerName,
+            style: payload.style,
+          });
+    return {
+      success: true,
+      siteUrl: `/site/${cleanDomain}`,
+      domain: cleanDomain,
+      title: cleanTitle,
+      description: cleanDesc,
+      htmlContent,
+      engine: 'instant-fallback',
+    };
+  }
 }
 
 export async function savePublishedSiteToSupabase(

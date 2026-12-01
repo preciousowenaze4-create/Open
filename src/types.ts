@@ -235,6 +235,8 @@ export type PortalSection =
 export type DomainSearchCategory =
   | 'all_free'
   | 'instant_live'
+  | 'open_free'
+  | 'global_icann'
   | 'dynv6_core'
   | 'army_zones'
   | 'navy_zones'

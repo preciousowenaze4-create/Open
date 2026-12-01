@@ -118,6 +118,17 @@ function parseBrowserPublicSuffixText(text: string): BrowserSuffixCatalog {
     }
   }
 
+  for (const priv of privateSet) {
+    if (!seenFree.has(priv)) {
+      seenFree.add(priv);
+      freeTargets.push({
+        tld: priv,
+        isFree: true,
+        providerLabel: 'Open Public Suffix Registry ($0)',
+      });
+    }
+  }
+
   const prioritySet = new Set(PRIORITY_GLOBAL_TLDS);
   const icannList = [
     ...PRIORITY_GLOBAL_TLDS.filter((t) => icannSet.has(t)),
@@ -140,18 +151,7 @@ function parseBrowserPublicSuffixText(text: string): BrowserSuffixCatalog {
       allTargets.push({
         tld,
         isFree: false,
-        providerLabel: 'Existing Domain Lookup',
-      });
-    }
-  }
-
-  for (const priv of privateSet) {
-    if (!seenAll.has(priv)) {
-      seenAll.add(priv);
-      allTargets.push({
-        tld: priv,
-        isFree: false,
-        providerLabel: 'Existing Domain Lookup',
+        providerLabel: 'IANA / ICANN Official Extension',
       });
     }
   }
@@ -167,7 +167,7 @@ async function loadBrowserPublicSuffixCatalog(signal?: AbortSignal): Promise<Bro
   const oneDay = 24 * 60 * 60 * 1000;
   if (
     cachedBrowserCatalog &&
-    cachedBrowserCatalog.freeTargets.length > 500 &&
+    cachedBrowserCatalog.allTargets.length > 500 &&
     Date.now() - browserCatalogFetchedAt < oneDay
   ) {
     return cachedBrowserCatalog;
@@ -728,8 +728,8 @@ export async function getTldCatalogRealTime(tokens?: {
     if (data && Array.isArray(data.instant)) {
       return {
         ...data,
-        openFree: [],
-        globalIcann: [],
+        openFree: Array.isArray(data.openFree) ? data.openFree : [],
+        globalIcann: Array.isArray(data.globalIcann) ? data.globalIcann : [],
       };
     }
   } catch {
@@ -748,14 +748,31 @@ export async function getTldCatalogRealTime(tokens?: {
     )
     .map((t) => ({ ...t, group: 'instant' }));
 
+  const openFree: TldCatalogItem[] = catalog.freeTargets
+    .filter(
+      (t) =>
+        !isDynv6DomainClient(t.tld) &&
+        !isDuckdnsDomainClient(t.tld) &&
+        !isDesecDomainClient(t.tld)
+    )
+    .slice(0, 60)
+    .map((t) => ({ ...t, group: 'open_free' }));
+
+  const globalIcann: TldCatalogItem[] = PRIORITY_GLOBAL_TLDS.map((tld) => ({
+    tld,
+    isFree: false,
+    providerLabel: 'IANA / ICANN Global Extension',
+    group: 'global',
+  }));
+
   return {
-    source: 'OpenHost Live In-App Domain Registries',
-    totalCount: instant.length,
+    source: 'OpenHost Live Public Suffix + In-App Registries',
+    totalCount: instant.length + openFree.length + globalIcann.length,
     desecSignupOpen: false,
     cloudflareSharedDomains: [],
     instant,
-    openFree: [],
-    globalIcann: [],
+    openFree,
+    globalIcann,
   };
 }
 
@@ -855,12 +872,29 @@ export async function searchDomainsRealTime(params: {
         (hasDesec && isDesecDomainClient(t.tld))
     );
 
-    let targets = targetExt
-      ? [...livePool, ...catalog.allTargets.filter((t) => !t.isFree)]
-      : livePool;
+    const openFreePool = catalog.freeTargets.filter(
+      (t) =>
+        !isDynv6DomainClient(t.tld) &&
+        !isDuckdnsDomainClient(t.tld) &&
+        !isDesecDomainClient(t.tld)
+    );
+
+    const globalIcannPool = catalog.allTargets.filter(
+      (t) =>
+        !t.isFree &&
+        !isDynv6DomainClient(t.tld) &&
+        !isDuckdnsDomainClient(t.tld) &&
+        !isDesecDomainClient(t.tld)
+    );
+
+    let targets = [...livePool, ...openFreePool, ...globalIcannPool];
 
     if (params.domainType === 'instant_live') {
       targets = livePool;
+    } else if (params.domainType === 'open_free') {
+      targets = openFreePool;
+    } else if (params.domainType === 'global_icann') {
+      targets = globalIcannPool;
     } else if (params.domainType === 'dynv6_core') {
       targets = targets.filter((t) => isDynv6DomainClient(t.tld));
     } else if (params.domainType === 'army_zones') {

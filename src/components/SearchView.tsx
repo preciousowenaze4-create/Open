@@ -23,6 +23,8 @@ interface SearchViewProps {
   onGetDomain: (result: DomainSearchResult) => Promise<void>;
   onConnectExistingDomain?: (domainName: string) => void;
   acquiringDomain: string | null;
+  claimError?: string;
+  onClearClaimError?: () => void;
   onNavigate: (sec: PortalSection) => void;
   ownedDomains?: string[];
   desecToken?: string;
@@ -37,6 +39,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onGetDomain,
   onConnectExistingDomain,
   acquiringDomain,
+  claimError = '',
+  onClearClaimError,
   onNavigate,
   ownedDomains = [],
   desecToken = '',
@@ -85,7 +89,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const allDropdownTlds = useMemo(() => {
     if (!catalog) return new Set<string>();
-    return new Set(catalog.instant.map((t) => t.tld));
+    return new Set([
+      ...catalog.instant.map((t) => t.tld),
+      ...catalog.openFree.map((t) => t.tld),
+      ...catalog.globalIcann.map((t) => t.tld),
+    ]);
   }, [catalog]);
 
   const normalizedFilter = useMemo(() => {
@@ -96,6 +104,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const dropdownValue = useMemo(() => {
     if (!normalizedFilter) {
+      if (searchCategory === 'instant_live') return '__instant__';
+      if (searchCategory === 'open_free') return '__open_free__';
+      if (searchCategory === 'global_icann') return '__global__';
       if (searchCategory === 'cloudflare_sub') return '__cf_sub__';
       if (searchCategory === 'duckdns_live') return '__duckdns__';
       if (searchCategory === 'dynv6_core') return '__dynv6__';
@@ -104,13 +115,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
     return allDropdownTlds.has(normalizedFilter) ? normalizedFilter : '__custom__';
   }, [normalizedFilter, searchCategory, allDropdownTlds]);
 
-  const hasExplicitExtInQuery = useMemo(() => {
-    const clean = appName.trim().toLowerCase();
-    return /^[a-z0-9-]+\.[a-z0-9.-]+$/i.test(clean);
-  }, [appName]);
-
   const effectiveMode: 'free' | 'all' =
-    normalizedFilter || hasExplicitExtInQuery ? 'all' : 'free';
+    searchCategory === 'instant_live' && !normalizedFilter ? 'free' : 'all';
 
   useEffect(() => {
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
@@ -265,8 +271,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
       return (
         <button
           type="button"
-          onClick={() => onGetDomain(item)}
-          disabled={!!acquiringDomain}
+          onClick={() => {
+            onClearClaimError?.();
+            void onGetDomain(item);
+          }}
+          disabled={Boolean(acquiringDomain)}
           className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
         >
           {isAcquiring ? (
@@ -302,7 +311,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   };
 
   const hasCloudflareRoots = (catalog?.cloudflareSharedDomains?.length || 0) > 0;
-  const hasDuckdns = Boolean(catalog?.duckdnsConfigured || duckdnsToken.trim());
+  const hasDuckdns = Boolean(duckdnsToken.trim());
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -399,6 +408,21 @@ export const SearchView: React.FC<SearchViewProps> = ({
               onChange={(e) => {
                 const val = e.target.value;
                 if (val === '__custom__') return;
+                if (val === '__instant__') {
+                  setTldFilter('');
+                  setSearchCategory('instant_live');
+                  return;
+                }
+                if (val === '__open_free__') {
+                  setTldFilter('');
+                  setSearchCategory('open_free');
+                  return;
+                }
+                if (val === '__global__') {
+                  setTldFilter('');
+                  setSearchCategory('global_icann');
+                  return;
+                }
                 if (val === '__cf_sub__') {
                   setTldFilter('');
                   setSearchCategory('cloudflare_sub');
@@ -419,15 +443,36 @@ export const SearchView: React.FC<SearchViewProps> = ({
               }}
               className="w-full h-full appearance-none bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none cursor-pointer"
             >
-              <option value="">All Free In-App Domains ($0)</option>
+              <option value="">All Extensions (1,500+ Free &amp; Global)</option>
+              <option value="__instant__">Instant 1-Click Free ($0 Claim Now)</option>
+              <option value="__open_free__">Free Open Suffixes (.qzz.io, .us.kg, .eu.org...)</option>
+              <option value="__global__">Global TLDs (.com, .dev, .ng, .io...)</option>
               <option value="__dynv6__">Dynv6 Zones (.dynv6.net &amp; more)</option>
-              {hasDuckdns && <option value="__duckdns__">DuckDNS (.duckdns.org)</option>}
+              {hasDuckdns && <option value="__duckdns__">Your DuckDNS (.duckdns.org)</option>}
               {hasCloudflareRoots && <option value="__cf_sub__">Cloudflare Subdomains</option>}
               {catalog && catalog.instant.length > 0 && (
                 <optgroup label="Instant 1-Click Live DNS ($0)">
                   {catalog.instant.map((item) => (
                     <option key={`inst-${item.tld}`} value={item.tld}>
                       {item.tld} ($0 Instant)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {catalog && catalog.openFree.length > 0 && (
+                <optgroup label="Free Open Domain Registries ($0)">
+                  {catalog.openFree.map((item) => (
+                    <option key={`open-${item.tld}`} value={item.tld}>
+                      {item.tld} ($0 Open)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {catalog && catalog.globalIcann.length > 0 && (
+                <optgroup label="Global Extensions (.com, .dev, .ng...)">
+                  {catalog.globalIcann.map((item) => (
+                    <option key={`glob-${item.tld}`} value={item.tld}>
+                      {item.tld}
                     </option>
                   ))}
                 </optgroup>
@@ -455,7 +500,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 setSearchCategory('');
                 setTldFilter(e.target.value);
               }}
-              placeholder="Filter .dynv6.net, .com"
+              placeholder="Filter .dev, .ng, .dynv6.net"
               className="w-full bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none"
             />
             {tldFilter && (
@@ -472,9 +517,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       </div>
 
-      {error && (
-        <div className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs">
-          {error}
+      {(claimError || error) && (
+        <div className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs flex items-start justify-between gap-3">
+          <span>{claimError || error}</span>
+          {claimError && onClearClaimError && (
+            <button
+              type="button"
+              onClick={onClearClaimError}
+              className="text-red-500 hover:text-red-800 cursor-pointer shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )}
 
@@ -564,6 +619,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           {results.map((item) => {
             const isCopied = copiedDomain === item.domain;
             const isInstant = item.registrationType === 'live_api';
+            const isOpenFree = item.registrationType === 'external_free';
             return (
               <div
                 key={item.domain}
@@ -598,6 +654,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
                         Instant Free Live
                       </span>
                     )}
+                    {isOpenFree && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                        Free Open Registry
+                      </span>
+                    )}
                     <span className="text-xs text-slate-500">· {item.providerLabel}</span>
                   </div>
                   <div className="text-xs mt-1 flex items-center gap-2 flex-wrap">
@@ -610,10 +671,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 <div className="flex items-center gap-3 shrink-0 justify-between sm:justify-end flex-wrap">
                   <span
                     className={`text-xs font-bold ${
-                      isInstant ? 'text-emerald-700' : 'text-slate-600'
+                      isInstant || isOpenFree ? 'text-emerald-700' : 'text-slate-600'
                     }`}
                   >
-                    {isInstant ? '$0.00 / Instant Free' : 'External Domain'}
+                    {isInstant
+                      ? '$0.00 / Instant Free'
+                      : isOpenFree
+                        ? '$0.00 Free'
+                        : 'Global TLD'}
                   </span>
                   {renderResultActions(item)}
                 </div>

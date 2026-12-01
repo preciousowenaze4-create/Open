@@ -104,7 +104,9 @@ function PortalAppContent() {
   );
   const [cloudflareModalPrefill, setCloudflareModalPrefill] = useState<string>('');
   const [acquiringDomain, setAcquiringDomain] = useState<string | null>(null);
+  const [claimError, setClaimError] = useState('');
   const [toast, setToast] = useState('');
+  const [toastVariant, setToastVariant] = useState<'success' | 'error'>('success');
   const [toastLink, setToastLink] = useState('');
 
   const loadUserWorkspace = useCallback(async (userId: string) => {
@@ -522,11 +524,20 @@ function PortalAppContent() {
 
   // Tap "Get Domain" -> Provision live DNS zone remotely FIRST, then persist to Supabase
   const handleGetDomain = async (result: DomainSearchResult) => {
+    setClaimError('');
     const supabase = getSupabaseClient();
-    if (!supabase || !supabaseUser) return;
+    if (!supabase || !supabaseUser) {
+      const msg = 'Please sign in first so OpenHost can save this domain to your dashboard.';
+      setClaimError(msg);
+      setToastVariant('error');
+      setToast(msg);
+      setTimeout(() => setToast(''), 6000);
+      return;
+    }
 
     const existing = domains.find((d) => d.domain.toLowerCase() === result.domain.toLowerCase());
     if (existing) {
+      setToastVariant('success');
       setToast(`${existing.domain} is already in your account.`);
       setTimeout(() => setToast(''), 4000);
       setActiveDomainId(existing.id);
@@ -535,10 +546,8 @@ function PortalAppContent() {
     }
 
     if (result.registrationType !== 'live_api') {
-      setToast(
-        `${result.domain} must be registered at its external registry first. Register it there, then click "Connect Existing".`
-      );
-      setTimeout(() => setToast(''), 6000);
+      setCloudflareModalPrefill(result.domain);
+      setCloudflareModalDomain(null);
       return;
     }
 
@@ -567,7 +576,8 @@ function PortalAppContent() {
       const resolvedProvider = prov.provider || result.providerLabel;
       const cfRootZone = prov.cloudflareZoneName || prov.rootDomain || null;
 
-      const { data: domainRow, error: domErr } = await supabase
+      let domainRow: any = null;
+      const fullInsert = await supabase
         .from('domains')
         .insert({
           id: domainId,
@@ -589,40 +599,88 @@ function PortalAppContent() {
         .select('*')
         .single();
 
-      if (domErr) throw domErr;
+      if (!fullInsert.error && fullInsert.data) {
+        domainRow = fullInsert.data;
+      } else if (fullInsert.error?.code === '23505') {
+        const existingLookup = await supabase
+          .from('domains')
+          .select('*')
+          .eq('user_id', supabaseUser.id)
+          .eq('domain', result.domain)
+          .maybeSingle();
+        if (existingLookup.data) {
+          domainRow = existingLookup.data;
+        } else {
+          throw fullInsert.error;
+        }
+      } else {
+        // Fallback minimal insert in case an older Supabase table schema lacks newer optional columns
+        const minimalInsert = await supabase
+          .from('domains')
+          .insert({
+            id: domainId,
+            user_id: supabaseUser.id,
+            domain: result.domain,
+            name: result.name,
+            tld: result.tld,
+            provider_label: resolvedProvider,
+            status: 'active',
+            nameserver_mode: 'default',
+            nameservers: liveNameservers,
+            registrar_lock: true,
+            expires_at: nextYear,
+            auto_renew: true,
+          })
+          .select('*')
+          .single();
 
-      const { data: orderRow, error: ordErr } = await supabase
-        .from('orders')
-        .insert({
-          id: orderId,
-          user_id: supabaseUser.id,
-          domain: result.domain,
-          amount_label: '$0.00 Free',
-          status: 'completed',
-        })
-        .select('*')
-        .single();
-
-      if (ordErr) {
-        await supabase.from('domains').delete().eq('id', domainId).then(() => null, () => null);
-        throw ordErr;
+        if (minimalInsert.error || !minimalInsert.data) {
+          throw fullInsert.error || minimalInsert.error;
+        }
+        domainRow = minimalInsert.data;
       }
 
       const mappedDomain = mapDomainRow(domainRow);
-      const mappedOrder = mapOrderRow(orderRow);
+      setDomains((prev) =>
+        prev.some((d) => d.id === mappedDomain.id) ? prev : [mappedDomain, ...prev]
+      );
+      setActiveDomainId(mappedDomain.id);
 
-      setDomains((prev) => [mappedDomain, ...prev]);
-      setOrders((prev) => [mappedOrder, ...prev]);
-      setActiveDomainId(domainId);
+      // Record $0 order cleanly without ever rolling back a live claimed domain
+      try {
+        const orderRes = await supabase
+          .from('orders')
+          .insert({
+            id: orderId,
+            user_id: supabaseUser.id,
+            domain: result.domain,
+            amount_label: '$0.00 Free',
+            status: 'completed',
+          })
+          .select('*')
+          .single();
+        if (!orderRes.error && orderRes.data) {
+          const mappedOrder = mapOrderRow(orderRes.data);
+          setOrders((prev) =>
+            prev.some((o) => o.id === mappedOrder.id) ? prev : [mappedOrder, ...prev]
+          );
+        }
+      } catch {
+        // Non-fatal order logging
+      }
 
+      setToastVariant('success');
       setToast(
-        `${result.domain} is LIVE globally (${liveNameservers.join(', ')}). Copy it or add Vercel/hosting DNS records below.`
+        `${result.domain} is LIVE globally (${liveNameservers.join(', ')}). Added to your dashboard.`
       );
       setTimeout(() => setToast(''), 7000);
       setActiveSection('manage_dns');
     } catch (err: any) {
-      setToast(err?.message || 'Could not register domain on live DNS right now.');
-      setTimeout(() => setToast(''), 6000);
+      const msg = err?.message || 'Could not register domain on live DNS right now.';
+      setClaimError(msg);
+      setToastVariant('error');
+      setToast(msg);
+      setTimeout(() => setToast(''), 7000);
     } finally {
       setAcquiringDomain(null);
     }
@@ -730,10 +788,20 @@ function PortalAppContent() {
       />
 
       {toast && (
-        <div className="max-w-5xl mx-auto w-full px-4 sm:px-6 pt-4">
-          <div className="bg-blue-50 border border-blue-200 text-blue-900 px-4 py-3 rounded-xl flex items-center justify-between gap-3 text-xs font-medium">
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-xl">
+          <div
+            className={`${
+              toastVariant === 'error'
+                ? 'bg-red-50 border-red-300 text-red-900'
+                : 'bg-blue-50 border-blue-200 text-blue-900'
+            } border px-4 py-3 rounded-xl shadow-lg flex items-center justify-between gap-3 text-xs font-medium`}
+          >
             <span className="flex items-center gap-2 flex-wrap">
-              <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 ${
+                  toastVariant === 'error' ? 'text-red-600' : 'text-blue-600'
+                }`}
+              />
               <span>{toast}</span>
               {toastLink && (
                 <a
@@ -753,7 +821,7 @@ function PortalAppContent() {
                 setToast('');
                 setToastLink('');
               }}
-              className="text-blue-500 hover:text-blue-800 cursor-pointer shrink-0"
+              className="text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -925,6 +993,8 @@ function PortalAppContent() {
               setCloudflareModalDomain(null);
             }}
             acquiringDomain={acquiringDomain}
+            claimError={claimError}
+            onClearClaimError={() => setClaimError('')}
             onNavigate={handleSelectSection}
             ownedDomains={domains.map((d) => d.domain)}
             desecToken={desecToken}

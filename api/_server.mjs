@@ -648,7 +648,9 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel, c
   const isDynv6 = isDynv6Domain(tld);
   const isDuckdns = isDuckdnsDomain(tld);
   const isCfShared = cfRootsSet.has(tld.replace(/^\./, "").toLowerCase());
-  const registrationType = isDesec || isDynv6 || isDuckdns || isCfShared ? "live_api" : isFree ? "external_free" : "icann_registrar";
+  const canInstantDuckdns = isDuckdns && Boolean(userTokens.duckdns);
+  const canInstantDesec = isDesec && (caps.desecSignupOpen || Boolean(userTokens.desec));
+  const registrationType = isDynv6 || isCfShared || canInstantDuckdns || canInstantDesec ? "live_api" : isFree ? "external_free" : "icann_registrar";
   const makeLiveAvailableLabel = () => {
     if (isDesec) {
       return caps.desecConfigured || userTokens.desec ? "Available \xB7 1-Click Live DNS Ready (deSEC)" : "Available \xB7 Live DNS via deSEC (.dedyn.io)";
@@ -773,22 +775,10 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel, c
   };
 }
 async function getLiveSearchTargets(domainType, filterText, explicitExt, options) {
+  const catalog = await getLivePublicSuffixCatalog();
   const cleanFilter = filterText.trim().toLowerCase().replace(/^https?:\/\//i, "");
   const normalizedExt = cleanFilter ? cleanFilter.startsWith(".") ? cleanFilter : `.${cleanFilter}` : "";
   const targetExt = explicitExt || normalizedExt;
-  const catalog = targetExt ? await getLivePublicSuffixCatalog() : {
-    freeTargets: CURATED_FREE_OPEN_DOMAINS.map((f) => ({
-      tld: f.tld,
-      isFree: true,
-      providerLabel: f.providerLabel
-    })),
-    icannTlds: PRIORITY_GLOBAL_TLDS,
-    allTargets: CURATED_FREE_OPEN_DOMAINS.map((f) => ({
-      tld: f.tld,
-      isFree: true,
-      providerLabel: f.providerLabel
-    }))
-  };
   const cfTargets = options.cfZones.map(
     (z) => ({
       tld: z.tld,
@@ -805,16 +795,19 @@ async function getLiveSearchTargets(domainType, filterText, explicitExt, options
     ...allowDuckdns ? catalog.freeTargets.filter((t) => isDuckdnsDomain(t.tld)) : [],
     ...allowDesec ? catalog.freeTargets.filter((t) => isDesecDomain(t.tld)) : []
   ];
-  let targets = targetExt ? [
-    ...liveInAppPool,
-    ...catalog.allTargets.filter(
-      (t) => !isDynv6Domain(t.tld) && !isDuckdnsDomain(t.tld) && !isDesecDomain(t.tld) && !cfTldSet.has(t.tld)
-    )
-  ] : liveInAppPool;
+  const openFreePool = catalog.freeTargets.filter(
+    (t) => !isDynv6Domain(t.tld) && !isDuckdnsDomain(t.tld) && !isDesecDomain(t.tld) && !cfTldSet.has(t.tld)
+  );
+  const globalIcannPool = catalog.allTargets.filter(
+    (t) => !t.isFree && !isDynv6Domain(t.tld) && !isDuckdnsDomain(t.tld) && !isDesecDomain(t.tld) && !cfTldSet.has(t.tld)
+  );
+  let targets = [...liveInAppPool, ...openFreePool, ...globalIcannPool];
   if (domainType === "instant_live") {
-    targets = targets.filter(
-      (t) => isDynv6Domain(t.tld) || cfTldSet.has(t.tld) || allowDuckdns && isDuckdnsDomain(t.tld) || allowDesec && isDesecDomain(t.tld)
-    );
+    targets = liveInAppPool;
+  } else if (domainType === "open_free") {
+    targets = openFreePool;
+  } else if (domainType === "global_icann") {
+    targets = globalIcannPool;
   } else if (domainType === "dynv6_core") {
     targets = targets.filter((t) => isDynv6Domain(t.tld));
   } else if (domainType === "army_zones") {
@@ -863,7 +856,7 @@ app.get("/api/domains/tlds/catalog", async (req, res) => {
     getDomainCapabilitiesLive(userCf),
     listDynamicCloudflareSharedRoots(userCf)
   ]);
-  const duckdnsReady = caps.duckdnsConfigured || Boolean(userDuck);
+  const duckdnsReady = Boolean(userDuck);
   const desecReady = caps.desecSignupOpen || Boolean(userDesec);
   const cfInstant = cfZones.map((z) => ({
     tld: z.tld,
@@ -875,16 +868,25 @@ app.get("/api/domains/tlds/catalog", async (req, res) => {
     (t) => isDynv6Domain(t.tld) || duckdnsReady && isDuckdnsDomain(t.tld) || desecReady && isDesecDomain(t.tld)
   ).map((t) => ({ ...t, isFree: true, group: "instant" }));
   const instant = [...cfInstant, ...coreInstant];
+  const openFree = CURATED_FREE_OPEN_DOMAINS.filter(
+    (t) => !isDynv6Domain(t.tld) && !isDuckdnsDomain(t.tld) && !isDesecDomain(t.tld)
+  ).map((t) => ({ ...t, isFree: true, group: "open_free" }));
+  const globalIcann = PRIORITY_GLOBAL_TLDS.map((tld) => ({
+    tld,
+    isFree: false,
+    providerLabel: "IANA / ICANN Global Extension",
+    group: "global"
+  }));
   res.json({
-    source: "OpenHost Live In-App Domain Registries",
-    totalCount: instant.length,
+    source: "OpenHost Live Public Suffix + In-App Registries",
+    totalCount: instant.length + openFree.length + globalIcann.length,
     desecSignupOpen: caps.desecSignupOpen,
     dynv6Configured: caps.dynv6Configured,
-    duckdnsConfigured: caps.duckdnsConfigured,
+    duckdnsConfigured: Boolean(userDuck),
     cloudflareSharedDomains: cfZones.map((z) => z.rootDomain),
     instant,
-    openFree: [],
-    globalIcann: []
+    openFree,
+    globalIcann
   });
 });
 app.get("/api/domains/search", async (req, res) => {
@@ -901,7 +903,7 @@ app.get("/api/domains/search", async (req, res) => {
   const userDesec = readHeaderToken(req, "x-desec-token");
   const filterText = (req.query.tldFilter || "").toLowerCase().trim();
   const domainType = (req.query.domainType || "").trim();
-  const mode = req.query.mode === "all" || Boolean(filterText) || Boolean(explicitExt) ? "all" : "free";
+  const mode = req.query.mode === "free" && domainType === "instant_live" && !filterText && !explicitExt ? "free" : "all";
   const page = Math.max(1, parseInt(req.query.page || "1", 10) || 1);
   const limit = Math.min(30, Math.max(10, parseInt(req.query.limit || "24", 10) || 24));
   const rawCursor = req.query.cursor !== void 0 ? parseInt(String(req.query.cursor), 10) : NaN;
@@ -911,7 +913,7 @@ app.get("/api/domains/search", async (req, res) => {
     listDynamicCloudflareSharedRoots(userCf)
   ]);
   const cfRootsSet = new Set(cfZones.map((z) => z.rootDomain));
-  const duckdnsReady = caps.duckdnsConfigured || Boolean(userDuck);
+  const duckdnsReady = Boolean(userDuck);
   const hasPersonalDesec = Boolean(userDesec);
   const targets = await getLiveSearchTargets(domainType, filterText, explicitExt, {
     desecSignupOpen: caps.desecSignupOpen,

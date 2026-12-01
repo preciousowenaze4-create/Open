@@ -19,7 +19,7 @@ function normalizeSupabaseUrl(raw: string): string {
 }
 
 function normalizeSupabaseKey(raw: string): string {
-  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+  return raw.trim().replace(/^["']+|["']+$/g, '').replace(/\s+/g, '').trim();
 }
 
 export default defineConfig(({mode}) => {

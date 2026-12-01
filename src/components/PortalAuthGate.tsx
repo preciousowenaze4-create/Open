@@ -17,6 +17,7 @@ interface PortalAuthGateProps {
   profile: UserProfile | null;
   authReady: boolean;
   supabaseReady: boolean;
+  workspaceError?: string;
   onProfileCreated: (profile: UserProfile) => void;
 }
 
@@ -25,6 +26,7 @@ export const PortalAuthGate: React.FC<PortalAuthGateProps> = ({
   profile,
   authReady,
   supabaseReady,
+  workspaceError,
   onProfileCreated,
 }) => {
   const [displayName, setDisplayName] = useState(
@@ -326,9 +328,9 @@ export const PortalAuthGate: React.FC<PortalAuthGateProps> = ({
             Signed in as <strong className="text-slate-700">{supabaseUser.email}</strong>. Enter your profile details to open your Client Area.
           </p>
 
-          {error && (
+          {(error || workspaceError) && (
             <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
-              {error}
+              {error || workspaceError}
             </div>
           )}
 

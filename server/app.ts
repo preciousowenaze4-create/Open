@@ -345,12 +345,25 @@ if (!process.env.VERCEL) {
   void getLivePublicSuffixCatalog().catch(() => {});
 }
 
+function isPlaceholderEnvValue(val: string): boolean {
+  const upper = val.trim().toUpperCase();
+  return (
+    !upper ||
+    upper === 'MY_GEMINI_API_KEY' ||
+    upper === 'MY_APP_URL' ||
+    upper === 'YOUR_API_KEY' ||
+    upper === 'REPLACE_ME' ||
+    upper.startsWith('YOUR_') ||
+    upper.startsWith('<YOUR_')
+  );
+}
+
 function readEnvSecret(...keys: string[]): string {
   for (const key of keys) {
     const raw = process.env[key];
     if (typeof raw === 'string') {
       const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').trim();
-      if (cleaned) return cleaned;
+      if (cleaned && !isPlaceholderEnvValue(cleaned)) return cleaned;
     }
   }
   return '';
@@ -363,10 +376,10 @@ function readEnvSecretPool(...keys: string[]): string[] {
     const raw = process.env[key];
     if (typeof raw !== 'string') continue;
     const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').trim();
-    if (!cleaned) continue;
+    if (!cleaned || isPlaceholderEnvValue(cleaned)) continue;
     for (const part of cleaned.split(/[\s,;]+/)) {
       const tok = part.trim();
-      if (tok && !seen.has(tok)) {
+      if (tok && !isPlaceholderEnvValue(tok) && !seen.has(tok)) {
         seen.add(tok);
         tokens.push(tok);
       }
@@ -1747,15 +1760,47 @@ app.post('/api/domains/verify-dynv6', async (req, res) => {
   if (tokens.length === 0 || tokens[0].length < 6) {
     return res.status(400).json({ error: 'Configure DYNV6_API_TOKEN or paste your personal Dynv6 token.' });
   }
-  try {
-    const zones = await dynv6Fetch('/zones', tokens[0]);
-    res.json({
-      verified: true,
-      zonesCount: Array.isArray(zones) ? zones.length : 0,
-    });
-  } catch (err: any) {
-    res.status(400).json({ error: err.message || 'Could not verify Dynv6 HTTP Token.' });
+
+  let healthyCount = 0;
+  let failedCount = 0;
+  let totalZones = 0;
+  const failedReasons: string[] = [];
+  let lastErr: any = null;
+
+  for (const tok of tokens) {
+    try {
+      const zones = await dynv6Fetch('/zones', tok);
+      healthyCount += 1;
+      totalZones += Array.isArray(zones) ? zones.length : 0;
+    } catch (err: any) {
+      failedCount += 1;
+      lastErr = err;
+      failedReasons.push(String(err?.message || 'Token rejected').slice(0, 120));
+    }
   }
+
+  if (healthyCount === 0) {
+    return res.status(400).json({
+      verified: false,
+      poolSize: tokens.length,
+      healthyCount,
+      failedCount,
+      error: lastErr?.message || 'Could not verify Dynv6 HTTP Token.',
+    });
+  }
+
+  return res.json({
+    verified: true,
+    poolSize: tokens.length,
+    healthyCount,
+    failedCount,
+    zonesCount: totalZones,
+    ...(failedCount > 0
+      ? {
+          warning: `${failedCount} of ${tokens.length} Dynv6 token(s) returned an authorization error (${failedReasons[0] || '401'}). Check DYNV6_API_TOKENS in your environment variables.`,
+        }
+      : {}),
+  });
 });
 
 app.post('/api/domains/verify-duckdns', async (req, res) => {
@@ -4226,7 +4271,7 @@ Owner / Brand Lead: ${params.ownerName}
 Description: ${params.description}
 Requirements: Include crisp navigation with domain badge, compelling hero section, 3 concrete feature cards tailored to this exact project, an informative section, a contact/CTA block, and a clean footer. Return ONLY valid raw HTML starting with <!DOCTYPE html> and ending with </html>.`;
 
-  const totalDeadline = Date.now() + 6200;
+  const totalDeadline = Date.now() + 8800;
   const attempts: Array<{ model: string; useLowThinking: boolean }> = [
     { model: 'gemini-4-hydrogen', useLowThinking: true },
     { model: 'gemini-3.1-flash-lite', useLowThinking: false },
@@ -4235,7 +4280,7 @@ Requirements: Include crisp navigation with domain badge, compelling hero sectio
   for (const attempt of attempts) {
     const remainingMs = totalDeadline - Date.now();
     if (remainingMs < 900) break;
-    const stepTimeoutMs = Math.min(3800, remainingMs);
+    const stepTimeoutMs = Math.min(4800, remainingMs);
 
     try {
       const reqPromise = aiClient.models.generateContent({
@@ -4267,7 +4312,7 @@ Requirements: Include crisp navigation with domain badge, compelling hero sectio
         return { htmlContent: rawText, engine: attempt.model };
       }
     } catch {
-      // Automatically switch to backup Gemini model or instant built-in template silently
+      // Automatically switch to backup Gemini model or instant built-in template
     }
   }
 
@@ -4382,6 +4427,7 @@ function getSupabasePublicConfig() {
   )
     .trim()
     .replace(/^["']+|["']+$/g, '')
+    .replace(/\s+/g, '')
     .trim();
   return { supabaseUrl, supabaseAnonKey };
 }
@@ -4487,11 +4533,21 @@ app.get('/', async (req, res, next) => {
 app.get('/api/health', async (req, res) => {
   const { supabaseUrl, supabaseAnonKey } = getSupabasePublicConfig();
   let supabaseActive = false;
+  let supabaseAuthActive = false;
+  let supabaseError = '';
 
   if (supabaseUrl && supabaseAnonKey && (req.query.keepalive === '1' || req.query.db === '1')) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2000);
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const authSettingsPromise = fetch(`${supabaseUrl}/auth/v1/settings`, {
+        headers: {
+          apikey: supabaseAnonKey,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      }).catch(() => null);
+
       let sbResp = await fetch(
         `${supabaseUrl}/rest/v1/published_sites?select=domain&limit=1`,
         {
@@ -4516,10 +4572,29 @@ app.get('/api/health', async (req, res) => {
           }
         );
       }
+      const authResp = await authSettingsPromise;
       clearTimeout(timer);
       supabaseActive = sbResp.ok;
-    } catch {
+      supabaseAuthActive = Boolean(authResp?.ok);
+
+      if (!sbResp.ok) {
+        const errBody = (await sbResp.json().catch(() => ({}))) as any;
+        supabaseError = String(
+          errBody?.message || errBody?.msg || errBody?.error_description || `HTTP ${sbResp.status}`
+        );
+      } else if (authResp && !authResp.ok) {
+        const authErrBody = (await authResp.json().catch(() => ({}))) as any;
+        supabaseError = String(
+          authErrBody?.message ||
+            authErrBody?.msg ||
+            authErrBody?.error_description ||
+            `Auth HTTP ${authResp.status}`
+        );
+      }
+    } catch (err: any) {
       supabaseActive = false;
+      supabaseAuthActive = false;
+      supabaseError = err?.message || 'Supabase unreachable';
     }
   }
 
@@ -4528,6 +4603,8 @@ app.get('/api/health', async (req, res) => {
     active: true,
     supabaseConfigured: Boolean(supabaseUrl && supabaseAnonKey),
     supabaseActive,
+    supabaseAuthActive,
+    ...(supabaseError ? { supabaseError } : {}),
     timestamp: new Date().toISOString(),
     runtime: 'node',
     vercel: Boolean(process.env.VERCEL),

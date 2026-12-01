@@ -9,6 +9,7 @@ import {
   mapProfileRow,
   mapPublishedSiteRow,
   mapTicketRow,
+  refreshSupabaseFromServer,
 } from './supabase';
 import {
   buildWebsiteRealTime,
@@ -83,6 +84,7 @@ function PortalAppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState('');
 
   const [domains, setDomains] = useState<DomainRecord[]>([]);
   const [orders, setOrders] = useState<ShopOrder[]>([]);
@@ -110,10 +112,11 @@ function PortalAppContent() {
   const [toastLink, setToastLink] = useState('');
 
   const loadUserWorkspace = useCallback(async (userId: string) => {
-    const supabase = getSupabaseClient();
+    let supabase = getSupabaseClient();
     if (!supabase) return;
+    setWorkspaceError('');
 
-    const [profileRes, domainsRes, ordersRes, ticketsRes, sitesRes] = await Promise.all([
+    let [profileRes, domainsRes, ordersRes, ticketsRes, sitesRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
       supabase.from('domains').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
       supabase.from('orders').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
@@ -125,7 +128,33 @@ function PortalAppContent() {
         .order('updated_at', { ascending: false }),
     ]);
 
-    if (profileRes.data) {
+    if (profileRes.error?.message?.toLowerCase().includes('api key')) {
+      const refreshed = await refreshSupabaseFromServer();
+      if (refreshed && refreshed !== supabase) {
+        supabase = refreshed;
+        [profileRes, domainsRes, ordersRes, ticketsRes, sitesRes] = await Promise.all([
+          supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
+          supabase.from('domains').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+          supabase.from('orders').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+          supabase.from('tickets').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+          supabase
+            .from('published_sites')
+            .select('*')
+            .eq('user_id', userId)
+            .order('updated_at', { ascending: false }),
+        ]);
+      }
+    }
+
+    if (profileRes.error) {
+      const errText = profileRes.error.message || 'Could not load Supabase profile.';
+      setWorkspaceError(
+        errText.toLowerCase().includes('api key')
+          ? 'Supabase rejected the API key. Make sure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY belong to the same Supabase project (and use the anon/publishable key, not the secret/service_role key), then redeploy.'
+          : errText
+      );
+      setProfile(null);
+    } else if (profileRes.data) {
       setProfile(mapProfileRow(profileRes.data));
     } else {
       setProfile(null);
@@ -749,7 +778,11 @@ function PortalAppContent() {
         profile={profile}
         authReady={authReady && (!supabaseReady || !supabaseUser || profileLoaded)}
         supabaseReady={supabaseReady}
-        onProfileCreated={(created) => setProfile(created)}
+        workspaceError={workspaceError}
+        onProfileCreated={(created) => {
+          setWorkspaceError('');
+          setProfile(created);
+        }}
       />
     );
   }
@@ -761,6 +794,7 @@ function PortalAppContent() {
         profile={null}
         authReady={false}
         supabaseReady={supabaseReady}
+        workspaceError={workspaceError}
         onProfileCreated={() => {}}
       />
     );

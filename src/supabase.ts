@@ -25,7 +25,7 @@ function normalizeSupabaseUrl(raw: string): string {
 }
 
 function normalizeSupabaseKey(raw: string): string {
-  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+  return raw.trim().replace(/^["']+|["']+$/g, '').replace(/\s+/g, '').trim();
 }
 
 function readInitialSupabaseEnv(): { url: string; anonKey: string } {
@@ -69,16 +69,15 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(clientInstance && currentConfig.url && currentConfig.anonKey);
 }
 
-export async function ensureSupabaseInitialized(): Promise<SupabaseClient | null> {
-  if (clientInstance) return clientInstance;
+export async function refreshSupabaseFromServer(): Promise<SupabaseClient | null> {
   try {
-    const res = await fetch('/api/public-config');
+    const res = await fetch('/api/public-config', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const url = typeof data.supabaseUrl === 'string' ? normalizeSupabaseUrl(data.supabaseUrl) : '';
       const anonKey =
         typeof data.supabaseAnonKey === 'string' ? normalizeSupabaseKey(data.supabaseAnonKey) : '';
-      if (url && anonKey) {
+      if (url && anonKey && (url !== currentConfig.url || anonKey !== currentConfig.anonKey || !clientInstance)) {
         currentConfig = { url, anonKey };
         clientInstance = buildClient(url, anonKey);
       }
@@ -87,6 +86,11 @@ export async function ensureSupabaseInitialized(): Promise<SupabaseClient | null
     // Ignore runtime config fallback network errors
   }
   return clientInstance;
+}
+
+export async function ensureSupabaseInitialized(): Promise<SupabaseClient | null> {
+  if (clientInstance) return clientInstance;
+  return refreshSupabaseFromServer();
 }
 
 export function mapProfileRow(row: any): UserProfile {

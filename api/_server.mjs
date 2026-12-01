@@ -9,10 +9,21 @@ if (!process.env.VERCEL) {
   dotenv.config({ quiet: true });
 }
 var app = express();
-app.use("/api", (_req, res, next) => {
+app.use("/api", (req, res, next) => {
+  const origin = req.headers.origin;
+  res.setHeader("Access-Control-Allow-Origin", origin ? String(origin) : "*");
+  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-cloudflare-token, x-vercel-token, x-dynv6-token, x-duckdns-token, x-desec-token"
+  );
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.setHeader("Pragma", "no-cache");
   res.setHeader("Expires", "0");
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
   next();
 });
 app.use((req, _res, next) => {
@@ -229,7 +240,7 @@ async function getLivePublicSuffixCatalog() {
   for (const url of sources) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7e3);
+      const timer = setTimeout(() => controller.abort(), process.env.VERCEL ? 3500 : 7e3);
       const resp = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
       if (resp.ok) {
@@ -377,9 +388,7 @@ function getDuckdnsEnvToken() {
 function getCloudflareSharedEnvConfig() {
   const tokens = readEnvSecretPool(
     "CLOUDFLARE_SHARED_API_TOKENS",
-    "CLOUDFLARE_SHARED_API_TOKEN",
-    "CLOUDFLARE_API_TOKEN",
-    "CLOUDFLARE_TOKEN"
+    "CLOUDFLARE_SHARED_API_TOKEN"
   );
   const domainsRaw = readEnvSecret("CLOUDFLARE_SHARED_DOMAINS", "CLOUDFLARE_SHARED_ZONES");
   const domains = Array.from(
@@ -764,10 +773,22 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel, c
   };
 }
 async function getLiveSearchTargets(domainType, filterText, explicitExt, options) {
-  const catalog = await getLivePublicSuffixCatalog();
   const cleanFilter = filterText.trim().toLowerCase().replace(/^https?:\/\//i, "");
   const normalizedExt = cleanFilter ? cleanFilter.startsWith(".") ? cleanFilter : `.${cleanFilter}` : "";
   const targetExt = explicitExt || normalizedExt;
+  const catalog = targetExt ? await getLivePublicSuffixCatalog() : {
+    freeTargets: CURATED_FREE_OPEN_DOMAINS.map((f) => ({
+      tld: f.tld,
+      isFree: true,
+      providerLabel: f.providerLabel
+    })),
+    icannTlds: PRIORITY_GLOBAL_TLDS,
+    allTargets: CURATED_FREE_OPEN_DOMAINS.map((f) => ({
+      tld: f.tld,
+      isFree: true,
+      providerLabel: f.providerLabel
+    }))
+  };
   const cfTargets = options.cfZones.map(
     (z) => ({
       tld: z.tld,
@@ -838,8 +859,7 @@ app.get("/api/domains/tlds/catalog", async (req, res) => {
   const userCf = readHeaderToken(req, "x-cloudflare-token");
   const userDuck = readHeaderToken(req, "x-duckdns-token");
   const userDesec = readHeaderToken(req, "x-desec-token");
-  const [catalog, caps, cfZones] = await Promise.all([
-    getLivePublicSuffixCatalog(),
+  const [caps, cfZones] = await Promise.all([
     getDomainCapabilitiesLive(userCf),
     listDynamicCloudflareSharedRoots(userCf)
   ]);
@@ -851,9 +871,9 @@ app.get("/api/domains/tlds/catalog", async (req, res) => {
     providerLabel: z.isServerShared ? `Cloudflare Live Subdomain (${z.rootDomain} \xB7 $0 Instant)` : `Your Cloudflare Zone (${z.rootDomain} \xB7 $0 Instant)`,
     group: "instant"
   }));
-  const coreInstant = catalog.freeTargets.filter(
+  const coreInstant = CURATED_FREE_OPEN_DOMAINS.filter(
     (t) => isDynv6Domain(t.tld) || duckdnsReady && isDuckdnsDomain(t.tld) || desecReady && isDesecDomain(t.tld)
-  ).map((t) => ({ ...t, group: "instant" }));
+  ).map((t) => ({ ...t, isFree: true, group: "instant" }));
   const instant = [...cfInstant, ...coreInstant];
   res.json({
     source: "OpenHost Live In-App Domain Registries",
@@ -1133,15 +1153,23 @@ app.get("/api/domains/capabilities", async (req, res) => {
   res.json(await getDomainCapabilitiesLive(userCf));
 });
 async function dynv6Fetch(endpoint, token, options = {}) {
-  const resp = await fetch(`https://dynv6.com/api/v2${endpoint}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token.trim()}`,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      ...options.headers || {}
-    }
-  });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5500);
+  let resp;
+  try {
+    resp = await fetch(`https://dynv6.com/api/v2${endpoint}`, {
+      ...options,
+      signal: ctl.signal,
+      headers: {
+        Authorization: `Bearer ${token.trim()}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...options.headers || {}
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const text = await resp.text();
   let data = null;
   if (text.trim()) {
@@ -1158,15 +1186,23 @@ async function dynv6Fetch(endpoint, token, options = {}) {
   return data;
 }
 async function desecFetch(endpoint, token, options = {}) {
-  const resp = await fetch(`https://desec.io/api/v1${endpoint}`, {
-    ...options,
-    headers: {
-      Authorization: `Token ${token.trim()}`,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      ...options.headers || {}
-    }
-  });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5500);
+  let resp;
+  try {
+    resp = await fetch(`https://desec.io/api/v1${endpoint}`, {
+      ...options,
+      signal: ctl.signal,
+      headers: {
+        Authorization: `Token ${token.trim()}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...options.headers || {}
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const text = await resp.text();
   let data = null;
   if (text.trim()) {
@@ -1337,7 +1373,16 @@ async function duckdnsUpdateRequest(params) {
     if (params.ipv6 !== void 0) qs.set("ipv6", params.ipv6);
     if (params.txt !== void 0) qs.set("txt", params.txt);
   }
-  const resp = await fetch(`https://www.duckdns.org/update?${qs.toString()}`);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5500);
+  let resp;
+  try {
+    resp = await fetch(`https://www.duckdns.org/update?${qs.toString()}`, {
+      signal: ctl.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const text = (await resp.text()).trim();
   const lines = text.split(/\r?\n/).map((l) => l.trim());
   const ok = resp.ok && lines[0] === "OK";
@@ -1914,14 +1959,22 @@ app.post("/api/dynv6/dns/delete", async (req, res) => {
   }
 });
 async function cloudflareFetch(endpoint, apiToken, options = {}) {
-  const resp = await fetch(`https://api.cloudflare.com/client/v4${endpoint}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${apiToken.trim()}`,
-      "Content-Type": "application/json",
-      ...options.headers || {}
-    }
-  });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5500);
+  let resp;
+  try {
+    resp = await fetch(`https://api.cloudflare.com/client/v4${endpoint}`, {
+      ...options,
+      signal: ctl.signal,
+      headers: {
+        Authorization: `Bearer ${apiToken.trim()}`,
+        "Content-Type": "application/json",
+        ...options.headers || {}
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await resp.json();
   if (!resp.ok || !data.success) {
     const msg = data.errors?.[0]?.message || `Cloudflare API error (${resp.status})`;
@@ -3050,12 +3103,17 @@ app.post("/api/dns/verify-nameservers", async (req, res) => {
   }
   try {
     const queryNsIps = async (ns) => {
+      const fetchWithTimeout = (url, init) => {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 3500);
+        return fetch(url, { ...init || {}, signal: ctl.signal }).then((r) => r.json()).finally(() => clearTimeout(t));
+      };
       const queries = await Promise.allSettled([
-        fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=A`).then((r) => r.json()),
-        fetch(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=AAAA`).then((r) => r.json()),
-        fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(ns)}&type=A`, {
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=A`),
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(ns)}&type=AAAA`),
+        fetchWithTimeout(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(ns)}&type=A`, {
           headers: { accept: "application/dns-json" }
-        }).then((r) => r.json())
+        })
       ]);
       const ips = [];
       let statusZeroWithAnswer = false;
@@ -3109,7 +3167,12 @@ app.post("/api/dns/verify-nameservers", async (req, res) => {
     const detectedProvider = typeof providerName === "string" && providerName.trim() || nsChecks[0]?.provider || "OpenHost Managed DNS";
     let liveDomainNs = [];
     try {
-      const domRes = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(cleanDomain)}&type=NS`);
+      const nsCtl = new AbortController();
+      const nsTimer = setTimeout(() => nsCtl.abort(), 3500);
+      const domRes = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(cleanDomain)}&type=NS`, {
+        signal: nsCtl.signal
+      });
+      clearTimeout(nsTimer);
       const domData = await domRes.json();
       liveDomainNs = (domData.Answer || []).filter((a) => a.type === 2).map((a) => a.data.replace(/\.$/, "").toLowerCase());
     } catch {
@@ -3151,15 +3214,23 @@ app.post("/api/dns/verify-nameservers", async (req, res) => {
   }
 });
 async function vercelFetch(endpoint, token, options = {}) {
-  const resp = await fetch(`https://api.vercel.com${endpoint}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token.trim()}`,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      ...options.headers || {}
-    }
-  });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5500);
+  let resp;
+  try {
+    resp = await fetch(`https://api.vercel.com${endpoint}`, {
+      ...options,
+      signal: ctl.signal,
+      headers: {
+        Authorization: `Bearer ${token.trim()}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...options.headers || {}
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const text = await resp.text();
   let data = null;
   if (text.trim()) {

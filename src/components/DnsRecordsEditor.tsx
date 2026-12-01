@@ -2,14 +2,19 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { getSupabaseClient, mapDnsRecordRow } from '../supabase';
 import {
   autoFetchDnsRecordsRealTime,
+  deleteCloudflareSubdomainDnsRealTime,
   deleteDesecDnsRecordRealTime,
+  deleteDuckdnsDnsRecordRealTime,
   deleteDynv6DnsRecordRealTime,
   fetchJson,
   getDnsRecordTypesRealTime,
   getDomainCapabilitiesRealTime,
   isDesecDomainClient,
+  isDuckdnsDomainClient,
   isDynv6DomainClient,
+  syncCloudflareSubdomainDnsRealTime,
   syncDesecDnsRecordRealTime,
+  syncDuckdnsDnsRecordRealTime,
   syncDynv6DnsRecordRealTime,
   verifyDnsRecordRealTime,
 } from '../utils/api';
@@ -38,10 +43,12 @@ import {
 interface DnsRecordsEditorProps {
   domain: DomainRecord;
   sessionToken?: string;
+  cloudflareAccountToken?: string;
   desecToken?: string;
   onSaveDesecToken?: (token: string) => void;
   dynv6Token?: string;
   onSaveDynv6Token?: (token: string) => void;
+  duckdnsToken?: string;
   compact?: boolean;
 }
 
@@ -131,10 +138,12 @@ const HOSTING_PRESETS: HostingPreset[] = [
 export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
   domain,
   sessionToken,
+  cloudflareAccountToken = '',
   desecToken = '',
   onSaveDesecToken,
   dynv6Token = '',
   onSaveDynv6Token,
+  duckdnsToken = '',
   compact = false,
 }) => {
   const [records, setRecords] = useState<DnsRecordItem[]>([]);
@@ -173,9 +182,14 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
   const [liveChecks, setLiveChecks] = useState<Record<string, DnsRecordVerificationResult>>({});
   const [serverDesecReady, setServerDesecReady] = useState(false);
   const [serverDynv6Ready, setServerDynv6Ready] = useState(false);
-  const capabilitiesPromiseRef = useRef<Promise<{ desecConfigured: boolean; dynv6Configured: boolean }> | null>(
-    null
-  );
+  const [serverDuckdnsReady, setServerDuckdnsReady] = useState(false);
+  const [cloudflareSharedRoots, setCloudflareSharedRoots] = useState<string[]>([]);
+  const capabilitiesPromiseRef = useRef<Promise<{
+    desecConfigured: boolean;
+    dynv6Configured: boolean;
+    duckdnsConfigured: boolean;
+    cloudflareSharedDomains: string[];
+  }> | null>(null);
   const autoFetchedDomainIdsRef = useRef<Set<string>>(new Set());
   const autoPollRoundsRef = useRef(0);
   const recordsRef = useRef<DnsRecordItem[]>([]);
@@ -183,27 +197,46 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
 
   const isDesecDomain = isDesecDomainClient(domain.domain);
   const isDynv6Domain = isDynv6DomainClient(domain.domain);
-  const hasCloudflareToken = Boolean(domain.cloudflareZoneId && sessionToken?.trim());
+  const isDuckdnsDomain = isDuckdnsDomainClient(domain.domain);
+  const hasCloudflareToken = Boolean(domain.cloudflareZoneId && (sessionToken?.trim() || cloudflareAccountToken.trim()));
+  const isCloudflareSubdomain =
+    !hasCloudflareToken &&
+    !isDesecDomain &&
+    !isDynv6Domain &&
+    !isDuckdnsDomain &&
+    (cloudflareSharedRoots.some((root) => domain.domain.toLowerCase().endsWith(`.${root.toLowerCase()}`)) ||
+      Boolean(
+        domain.cloudflareZoneName &&
+          domain.domain.toLowerCase().endsWith(`.${domain.cloudflareZoneName.toLowerCase()}`)
+      ));
 
   useEffect(() => {
     void onSaveDesecToken;
     void onSaveDynv6Token;
-    if (!isDesecDomain && !isDynv6Domain) {
-      return;
-    }
-    const p = getDomainCapabilitiesRealTime()
+    const p = getDomainCapabilitiesRealTime({
+      cloudflareToken: cloudflareAccountToken.trim() || undefined,
+    })
       .then((c) => {
         const res = {
           desecConfigured: Boolean(c.desecConfigured),
           dynv6Configured: Boolean(c.dynv6Configured),
+          duckdnsConfigured: Boolean(c.duckdnsConfigured),
+          cloudflareSharedDomains: Array.isArray(c.cloudflareSharedDomains) ? c.cloudflareSharedDomains : [],
         };
         setServerDesecReady(res.desecConfigured);
         setServerDynv6Ready(res.dynv6Configured);
+        setServerDuckdnsReady(res.duckdnsConfigured);
+        setCloudflareSharedRoots(res.cloudflareSharedDomains);
         return res;
       })
-      .catch(() => ({ desecConfigured: false, dynv6Configured: false }));
+      .catch(() => ({
+        desecConfigured: false,
+        dynv6Configured: false,
+        duckdnsConfigured: false,
+        cloudflareSharedDomains: [],
+      }));
     capabilitiesPromiseRef.current = p;
-  }, [isDesecDomain, isDynv6Domain, onSaveDesecToken, onSaveDynv6Token]);
+  }, [domain.id, cloudflareAccountToken, onSaveDesecToken, onSaveDynv6Token]);
 
   useEffect(() => {
     getDnsRecordTypesRealTime()
@@ -259,10 +292,11 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
       try {
         const res = await autoFetchDnsRecordsRealTime({
           domain: domain.domain,
-          cloudflareToken: sessionToken || undefined,
+          cloudflareToken: (sessionToken || cloudflareAccountToken) || undefined,
           zoneId: domain.cloudflareZoneId || undefined,
           desecToken: desecToken || undefined,
           dynv6Token: dynv6Token || undefined,
+          duckdnsToken: duckdnsToken || undefined,
         });
 
         const existingKeys = new Set(
@@ -341,7 +375,17 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
         setFetchingLive(false);
       }
     },
-    [domain.id, domain.domain, domain.cloudflareZoneId, domain.userId, sessionToken, desecToken, dynv6Token]
+    [
+      domain.id,
+      domain.domain,
+      domain.cloudflareZoneId,
+      domain.userId,
+      sessionToken,
+      cloudflareAccountToken,
+      desecToken,
+      dynv6Token,
+      duckdnsToken,
+    ]
   );
 
   const loadRecords = useCallback(async () => {
@@ -542,14 +586,15 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
     let cloudflareRecordId = input.editRecord?.cloudflareRecordId;
     let syncStatus: DnsRecordItem['syncStatus'] = 'saved';
 
-    if (hasCloudflareToken && domain.cloudflareZoneId && sessionToken) {
+    const activeCfToken = sessionToken?.trim() || cloudflareAccountToken.trim();
+    if (hasCloudflareToken && domain.cloudflareZoneId && activeCfToken) {
       if (cloudflareRecordId) {
         const cfRes = await fetchJson('/api/cloudflare/dns/update', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             zoneId: domain.cloudflareZoneId,
-            apiToken: sessionToken,
+            apiToken: activeCfToken,
             recordId: cloudflareRecordId,
             type: norm.type,
             name: norm.host === '@' ? domain.domain : norm.host,
@@ -566,7 +611,7 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             zoneId: domain.cloudflareZoneId,
-            apiToken: sessionToken,
+            apiToken: activeCfToken,
             type: norm.type,
             name: norm.host === '@' ? domain.domain : norm.host,
             content: norm.value,
@@ -581,7 +626,12 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
 
     const resolvedCaps = capabilitiesPromiseRef.current
       ? await capabilitiesPromiseRef.current
-      : { desecConfigured: serverDesecReady, dynv6Configured: serverDynv6Ready };
+      : {
+          desecConfigured: serverDesecReady,
+          dynv6Configured: serverDynv6Ready,
+          duckdnsConfigured: serverDuckdnsReady,
+          cloudflareSharedDomains: cloudflareSharedRoots,
+        };
 
     if (isDesecDomain) {
       try {
@@ -620,6 +670,52 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
           throw err;
         }
       }
+    }
+
+    if (isDuckdnsDomain) {
+      try {
+        await syncDuckdnsDnsRecordRealTime({
+          domain: domain.domain,
+          type: norm.type,
+          host: norm.host,
+          value: norm.value,
+          duckdnsToken: duckdnsToken || undefined,
+        });
+        syncStatus = 'propagated';
+      } catch (err: any) {
+        const msg = String(err?.message || '');
+        if (
+          resolvedCaps.duckdnsConfigured ||
+          duckdnsToken ||
+          !msg.toLowerCase().includes('token missing')
+        ) {
+          throw err;
+        }
+      }
+    }
+
+    if (
+      !hasCloudflareToken &&
+      !isDesecDomain &&
+      !isDynv6Domain &&
+      !isDuckdnsDomain &&
+      (isCloudflareSubdomain ||
+        resolvedCaps.cloudflareSharedDomains.some((root) =>
+          domain.domain.toLowerCase().endsWith(`.${root.toLowerCase()}`)
+        ))
+    ) {
+      const cfSubRes = await syncCloudflareSubdomainDnsRealTime({
+        domain: domain.domain,
+        type: norm.type,
+        host: norm.host,
+        value: norm.value,
+        previousValue: input.editRecord?.value,
+        priority: norm.priority,
+        proxied: Boolean(input.proxied),
+        cloudflareToken: cloudflareAccountToken.trim() || undefined,
+      });
+      cloudflareRecordId = cfSubRes?.recordId || cloudflareRecordId;
+      syncStatus = 'cloudflare_synced';
     }
 
     const verifyResult = await verifyDnsRecordRealTime({
@@ -730,7 +826,12 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
       setRawPasteText('');
       setShowPasteBox(false);
       const isExternalReadOnly =
-        !hasCloudflareToken && !isDesecDomain && !isDynv6Domain && saved.syncStatus === 'saved';
+        !hasCloudflareToken &&
+        !isDesecDomain &&
+        !isDynv6Domain &&
+        !isDuckdnsDomain &&
+        !isCloudflareSubdomain &&
+        saved.syncStatus === 'saved';
       setNotice(
         isExternalReadOnly
           ? `${saved.type} record (${saved.host} -> ${saved.value}) saved for tracking. Connect a Cloudflare Zone API Token or add this record at your external DNS host to propagate globally.`
@@ -800,13 +901,14 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
     if (!supabase) return;
 
     try {
-      if (rec.cloudflareRecordId && domain.cloudflareZoneId && sessionToken) {
+      const activeCfToken = sessionToken?.trim() || cloudflareAccountToken.trim();
+      if (rec.cloudflareRecordId && domain.cloudflareZoneId && activeCfToken) {
         await fetchJson('/api/cloudflare/dns/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             zoneId: domain.cloudflareZoneId,
-            apiToken: sessionToken,
+            apiToken: activeCfToken,
             recordId: rec.cloudflareRecordId,
           }),
         }).catch(() => {});
@@ -830,6 +932,24 @@ export const DnsRecordsEditor: React.FC<DnsRecordsEditorProps> = ({
           host: rec.host,
           value: rec.value,
           dynv6Token: dynv6Token || undefined,
+        }).catch(() => {});
+      }
+
+      if (isDuckdnsDomain) {
+        await deleteDuckdnsDnsRecordRealTime({
+          domain: domain.domain,
+          type: rec.type,
+          duckdnsToken: duckdnsToken || undefined,
+        }).catch(() => {});
+      }
+
+      if (isCloudflareSubdomain) {
+        await deleteCloudflareSubdomainDnsRealTime({
+          domain: domain.domain,
+          type: rec.type,
+          host: rec.host,
+          value: rec.value,
+          cloudflareToken: cloudflareAccountToken.trim() || undefined,
         }).catch(() => {});
       }
 

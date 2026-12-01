@@ -6,6 +6,7 @@ import {
   getExtensionRegistrationGuide,
   getVercelProjectsRealTime,
   isDesecDomainClient,
+  isDuckdnsDomainClient,
   isDynv6DomainClient,
   updateDomainVercelSafe,
   VercelConnectResult,
@@ -244,10 +245,12 @@ interface ManageNameserversViewProps {
   onNavigate: (sec: PortalSection) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
   sessionToken?: string;
+  cloudflareAccountToken?: string;
   desecToken?: string;
   onSaveDesecToken?: (token: string) => void;
   dynv6Token?: string;
   onSaveDynv6Token?: (token: string) => void;
+  duckdnsToken?: string;
 }
 
 export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
@@ -258,10 +261,12 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
   onNavigate,
   onDomainUpdated,
   sessionToken,
+  cloudflareAccountToken,
   desecToken,
   onSaveDesecToken,
   dynv6Token,
   onSaveDynv6Token,
+  duckdnsToken,
 }) => {
   const [mode, setMode] = useState<'default' | 'custom'>('default');
   const [nsList, setNsList] = useState<string[]>(['', '', '', '', '']);
@@ -367,10 +372,11 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     try {
       const res = await autoFetchDnsRecordsRealTime({
         domain: activeDomain.domain,
-        cloudflareToken: sessionToken || undefined,
+        cloudflareToken: (sessionToken || cloudflareAccountToken) || undefined,
         zoneId: activeDomain.cloudflareZoneId || undefined,
         desecToken: desecToken || undefined,
         dynv6Token: dynv6Token || undefined,
+        duckdnsToken: duckdnsToken || undefined,
       });
 
       const foundNs =
@@ -413,8 +419,17 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
     if (isDynv6DomainClient(dom.domain)) {
       return { ns: ['ns1.dynv6.com', 'ns2.dynv6.com'], label: 'Dynv6 Managed DNS' };
     }
+    if (isDuckdnsDomainClient(dom.domain)) {
+      return { ns: ['ns1.duckdns.org', 'ns2.duckdns.org', 'ns3.duckdns.org'], label: 'DuckDNS Managed DNS' };
+    }
     if (isDesecDomainClient(dom.domain)) {
       return { ns: ['ns1.desec.io', 'ns2.desec.org'], label: 'deSEC Managed DNS' };
+    }
+    if (dom.cloudflareZoneName && !dom.cloudflareZoneId && dom.cloudflareNameservers && dom.cloudflareNameservers.length > 0) {
+      return {
+        ns: dom.cloudflareNameservers,
+        label: dom.providerLabel || `Cloudflare Subdomain (${dom.cloudflareZoneName})`,
+      };
     }
     return { ns: [], label: dom.providerLabel || 'OpenHost Default DNS' };
   };
@@ -605,15 +620,14 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
                   <p className="text-xs text-slate-600 mt-1">{regGuide.summary}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <a
-                    href={regGuide.portalUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
+                  <button
+                    type="button"
+                    onClick={() => onOpenCloudflare(activeDomain)}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <span>{regGuide.portalLabel}</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>Connect Provider / Auto-Fetch</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleAutoDetectNameservers}
@@ -916,10 +930,12 @@ export const ManageNameserversView: React.FC<ManageNameserversViewProps> = ({
           <DnsRecordsEditor
             domain={activeDomain}
             sessionToken={sessionToken}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             onSaveDesecToken={onSaveDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={onSaveDynv6Token}
+            duckdnsToken={duckdnsToken}
             compact
           />
         </div>
@@ -941,10 +957,12 @@ interface ManageDomainViewProps {
   onBuildSite: (domain: DomainRecord) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
   sessionToken?: string;
+  cloudflareAccountToken?: string;
   desecToken?: string;
   onSaveDesecToken?: (token: string) => void;
   dynv6Token?: string;
   onSaveDynv6Token?: (token: string) => void;
+  duckdnsToken?: string;
   vercelToken?: string;
   onSaveVercelToken?: (token: string) => void;
 }
@@ -958,10 +976,12 @@ export const ManageDomainView: React.FC<ManageDomainViewProps> = ({
   onBuildSite,
   onDomainUpdated,
   sessionToken,
+  cloudflareAccountToken,
   desecToken,
   onSaveDesecToken,
   dynv6Token,
   onSaveDynv6Token,
+  duckdnsToken,
   vercelToken,
   onSaveVercelToken,
 }) => {
@@ -1236,19 +1256,22 @@ export const ManageDomainView: React.FC<ManageDomainViewProps> = ({
             domain={activeDomain}
             vercelToken={vercelToken}
             onSaveVercelToken={onSaveVercelToken}
-            cloudflareToken={sessionToken}
+            cloudflareToken={sessionToken || cloudflareAccountToken}
             desecToken={desecToken}
             dynv6Token={dynv6Token}
+            duckdnsToken={duckdnsToken}
             onDomainUpdated={onDomainUpdated}
           />
 
           <DnsRecordsEditor
             domain={activeDomain}
             sessionToken={sessionToken}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             onSaveDesecToken={onSaveDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={onSaveDynv6Token}
+            duckdnsToken={duckdnsToken}
           />
 
           <DomainDiagnosticsPanel domain={activeDomain.domain} />
@@ -2102,6 +2125,7 @@ export const VercelConnectPanel: React.FC<{
   cloudflareToken?: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
   onDomainUpdated: (domain: DomainRecord) => void;
   compact?: boolean;
 }> = ({
@@ -2111,6 +2135,7 @@ export const VercelConnectPanel: React.FC<{
   cloudflareToken,
   desecToken,
   dynv6Token,
+  duckdnsToken,
   onDomainUpdated,
   compact = false,
 }) => {
@@ -2173,6 +2198,7 @@ export const VercelConnectPanel: React.FC<{
         vercelToken: tok || undefined,
         desecToken: desecToken || undefined,
         dynv6Token: dynv6Token || undefined,
+        duckdnsToken: duckdnsToken || undefined,
         cloudflareToken: cloudflareToken || undefined,
         cloudflareZoneId: domain.cloudflareZoneId || undefined,
       });

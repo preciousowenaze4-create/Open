@@ -169,7 +169,7 @@ export interface AutoFetchedDnsRecord {
 export interface AutoFetchDnsResult {
   domain: string;
   found: boolean;
-  source: 'cloudflare_api' | 'dynv6_api' | 'desec_api' | 'public_dns';
+  source: 'cloudflare_api' | 'dynv6_api' | 'duckdns_api' | 'desec_api' | 'public_dns';
   sourcesChecked: string[];
   detectedProvider: string;
   nameservers: string[];
@@ -238,10 +238,9 @@ export type DomainSearchCategory =
   | 'dynv6_core'
   | 'army_zones'
   | 'navy_zones'
+  | 'duckdns_live'
   | 'desec_live'
-  | 'popular_global'
-  | 'tech_dev'
-  | 'all_global';
+  | 'cloudflare_sub';
 
 export interface WhoisLookupResult {
   domain: string;

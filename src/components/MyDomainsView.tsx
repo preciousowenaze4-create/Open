@@ -5,6 +5,7 @@ import {
   deprovisionLiveDomainRealTime,
   deletePublishedSiteFromSupabase,
   isDesecDomainClient,
+  isDuckdnsDomainClient,
   isDynv6DomainClient,
 } from '../utils/api';
 import {
@@ -38,6 +39,8 @@ interface MyDomainsViewProps {
   onDomainDeleted: (domainId: string, domainName?: string) => void;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
+  cloudflareAccountToken?: string;
 }
 
 export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
@@ -51,6 +54,8 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
   onDomainDeleted,
   desecToken,
   dynv6Token,
+  duckdnsToken,
+  cloudflareAccountToken,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [viewFilter, setViewFilter] = useState<'all' | 'cloudflare' | 'pending'>('all');
@@ -134,11 +139,18 @@ export const MyDomainsView: React.FC<MyDomainsViewProps> = ({
     if (!supabase || deletingId) return;
     setDeletingId(domain.id);
     try {
-      if (isDynv6DomainClient(domain.domain) || isDesecDomainClient(domain.domain)) {
+      if (
+        isDynv6DomainClient(domain.domain) ||
+        isDesecDomainClient(domain.domain) ||
+        isDuckdnsDomainClient(domain.domain) ||
+        Boolean(domain.cloudflareZoneName && !domain.cloudflareZoneId)
+      ) {
         await deprovisionLiveDomainRealTime({
           domain: domain.domain,
           desecToken: desecToken || undefined,
           dynv6Token: dynv6Token || undefined,
+          duckdnsToken: duckdnsToken || undefined,
+          cloudflareToken: cloudflareAccountToken || undefined,
         }).catch(() => {});
       }
 

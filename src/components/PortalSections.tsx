@@ -16,7 +16,9 @@ import {
   liveDnsCheckRealTime,
   savePublishedSiteToSupabase,
   SiteStyleOption,
+  verifyCloudflareTokenRealTime,
   verifyDesecTokenRealTime,
+  verifyDuckdnsTokenRealTime,
   verifyDynv6TokenRealTime,
 } from '../utils/api';
 import {
@@ -64,10 +66,12 @@ export const ManageDnsView: React.FC<{
   onSelectDomainAction: (domain: DomainRecord, section: PortalSection) => void;
   onNavigate: (sec: PortalSection) => void;
   sessionTokensByDomain?: Record<string, string>;
+  cloudflareAccountToken?: string;
   desecToken?: string;
   onSaveDesecToken?: (token: string) => void;
   dynv6Token?: string;
   onSaveDynv6Token?: (token: string) => void;
+  duckdnsToken?: string;
 }> = ({
   domains,
   activeDomainName,
@@ -75,10 +79,12 @@ export const ManageDnsView: React.FC<{
   onSelectDomainAction,
   onNavigate,
   sessionTokensByDomain,
+  cloudflareAccountToken,
   desecToken,
   onSaveDesecToken,
   dynv6Token,
   onSaveDynv6Token,
+  duckdnsToken,
 }) => {
   const [selectedDomain, setSelectedDomain] = useState(activeDomainName || domains[0]?.domain || '');
   const [customInput, setCustomInput] = useState('');
@@ -271,10 +277,12 @@ export const ManageDnsView: React.FC<{
           <DnsRecordsEditor
             domain={matched}
             sessionToken={sessionTokensByDomain?.[matched.id]}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             onSaveDesecToken={onSaveDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={onSaveDynv6Token}
+            duckdnsToken={duckdnsToken}
           />
           <DomainDiagnosticsPanel domain={matched.domain} />
           <DomainManageMenu
@@ -1025,8 +1033,10 @@ export const ServicesView: React.FC<{
   onSitePublished: (site: PublishedSiteRecord) => void;
   onSiteDeleted: (domainName: string) => void;
   sessionTokensByDomain?: Record<string, string>;
+  cloudflareAccountToken?: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
   vercelToken?: string;
   onSaveVercelToken?: (token: string) => void;
 }> = ({
@@ -1040,8 +1050,10 @@ export const ServicesView: React.FC<{
   onSitePublished,
   onSiteDeleted,
   sessionTokensByDomain,
+  cloudflareAccountToken,
   desecToken,
   dynv6Token,
+  duckdnsToken,
   vercelToken,
   onSaveVercelToken,
 }) => {
@@ -1470,9 +1482,10 @@ export const ServicesView: React.FC<{
           domain={currentDomain}
           vercelToken={vercelToken}
           onSaveVercelToken={onSaveVercelToken}
-          cloudflareToken={sessionTokensByDomain?.[currentDomain.id]}
+          cloudflareToken={sessionTokensByDomain?.[currentDomain.id] || cloudflareAccountToken}
           desecToken={desecToken}
           dynv6Token={dynv6Token}
+          duckdnsToken={duckdnsToken}
           onDomainUpdated={onDomainUpdated}
         />
       )}
@@ -1486,8 +1499,12 @@ export const AccountAndApisView: React.FC<{
   onNavigate: (sec: PortalSection) => void;
   vercelToken: string;
   onSaveVercelToken: (token: string) => void;
+  cloudflareAccountToken: string;
+  onSaveCloudflareAccountToken: (token: string) => void;
   dynv6Token: string;
   onSaveDynv6Token: (token: string) => void;
+  duckdnsToken: string;
+  onSaveDuckdnsToken: (token: string) => void;
   desecToken: string;
   onSaveDesecToken: (token: string) => void;
   onClearAllPersonalTokens: () => void;
@@ -1497,8 +1514,12 @@ export const AccountAndApisView: React.FC<{
   onNavigate,
   vercelToken,
   onSaveVercelToken,
+  cloudflareAccountToken,
+  onSaveCloudflareAccountToken,
   dynv6Token,
   onSaveDynv6Token,
+  duckdnsToken,
+  onSaveDuckdnsToken,
   desecToken,
   onSaveDesecToken,
   onClearAllPersonalTokens,
@@ -1510,7 +1531,10 @@ export const AccountAndApisView: React.FC<{
   const [profileError, setProfileError] = useState('');
 
   const [vercelInput, setVercelInput] = useState(vercelToken || '');
+  const [cloudflareInput, setCloudflareInput] = useState(cloudflareAccountToken || '');
   const [dynv6Input, setDynv6Input] = useState(dynv6Token || '');
+  const [duckdnsInput, setDuckdnsInput] = useState(duckdnsToken || '');
+  const [duckdnsTestDomain, setDuckdnsTestDomain] = useState('');
   const [desecInput, setDesecInput] = useState(desecToken || '');
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [keyStatus, setKeyStatus] = useState<Record<string, string>>({});
@@ -1519,6 +1543,10 @@ export const AccountAndApisView: React.FC<{
   const [serverCaps, setServerCaps] = useState<{
     desecConfigured: boolean;
     dynv6Configured: boolean;
+    dynv6PoolSize: number;
+    duckdnsConfigured: boolean;
+    cloudflareSharedDomains: string[];
+    desecSignupOpen: boolean;
     geminiConfigured: boolean;
     publicDnsActive: boolean;
     apiReachable: boolean;
@@ -1534,16 +1562,26 @@ export const AccountAndApisView: React.FC<{
   }, [vercelToken]);
 
   useEffect(() => {
+    setCloudflareInput(cloudflareAccountToken || '');
+  }, [cloudflareAccountToken]);
+
+  useEffect(() => {
     setDynv6Input(dynv6Token || '');
   }, [dynv6Token]);
+
+  useEffect(() => {
+    setDuckdnsInput(duckdnsToken || '');
+  }, [duckdnsToken]);
 
   useEffect(() => {
     setDesecInput(desecToken || '');
   }, [desecToken]);
 
   useEffect(() => {
-    getDomainCapabilitiesRealTime().then((caps) => setServerCaps(caps));
-  }, []);
+    getDomainCapabilitiesRealTime({
+      cloudflareToken: cloudflareAccountToken.trim() || undefined,
+    }).then((caps) => setServerCaps(caps));
+  }, [cloudflareAccountToken]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1606,6 +1644,33 @@ export const AccountAndApisView: React.FC<{
     }
   };
 
+  const handleVerifyAndSaveCloudflare = async () => {
+    const clean = cloudflareInput.trim();
+    setKeyError((p) => ({ ...p, cloudflare: '' }));
+    setKeyStatus((p) => ({ ...p, cloudflare: '' }));
+    if (!clean) {
+      onSaveCloudflareAccountToken('');
+      setKeyStatus((p) => ({ ...p, cloudflare: 'Personal Cloudflare token cleared.' }));
+      return;
+    }
+    setTestingKey('cloudflare');
+    try {
+      const res = await verifyCloudflareTokenRealTime(clean);
+      onSaveCloudflareAccountToken(clean);
+      const zoneNames = (res.zones || []).map((z) => z.name).slice(0, 3);
+      setKeyStatus((p) => ({
+        ...p,
+        cloudflare: `Verified (${res.zones?.length || 0} Cloudflare zone${res.zones?.length === 1 ? '' : 's'}${
+          zoneNames.length > 0 ? `: ${zoneNames.join(', ')}` : ''
+        }). Free subdomains under these zones are now available inside Find Domain!`,
+      }));
+    } catch (err: any) {
+      setKeyError((p) => ({ ...p, cloudflare: err?.message || 'Invalid Cloudflare API token.' }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
   const handleVerifyAndSaveDynv6 = async () => {
     const clean = dynv6Input.trim();
     setKeyError((p) => ({ ...p, dynv6: '' }));
@@ -1625,6 +1690,30 @@ export const AccountAndApisView: React.FC<{
       }));
     } catch (err: any) {
       setKeyError((p) => ({ ...p, dynv6: err?.message || 'Invalid Dynv6 HTTP token.' }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleVerifyAndSaveDuckdns = async () => {
+    const clean = duckdnsInput.trim();
+    setKeyError((p) => ({ ...p, duckdns: '' }));
+    setKeyStatus((p) => ({ ...p, duckdns: '' }));
+    if (!clean) {
+      onSaveDuckdnsToken('');
+      setKeyStatus((p) => ({ ...p, duckdns: 'Personal DuckDNS token cleared.' }));
+      return;
+    }
+    setTestingKey('duckdns');
+    try {
+      await verifyDuckdnsTokenRealTime(clean, duckdnsTestDomain.trim() || undefined);
+      onSaveDuckdnsToken(clean);
+      setKeyStatus((p) => ({
+        ...p,
+        duckdns: 'DuckDNS token saved! You can now claim and manage .duckdns.org domains inside Find Domain.',
+      }));
+    } catch (err: any) {
+      setKeyError((p) => ({ ...p, duckdns: err?.message || 'Invalid DuckDNS token format.' }));
     } finally {
       setTestingKey(null);
     }
@@ -1759,8 +1848,16 @@ export const AccountAndApisView: React.FC<{
             </div>
             <p className="text-emerald-800">
               {serverCaps?.dynv6Configured
-                ? 'Shared Dynv6 live domain provisioning is active for free claims.'
-                : 'Works automatically with server pool or your personal Dynv6 key below.'}
+                ? `Dynv6 multi-key pool (${serverCaps.dynv6PoolSize || 1} key${
+                    serverCaps.dynv6PoolSize === 1 ? '' : 's'
+                  })${serverCaps.duckdnsConfigured ? ' + DuckDNS' : ''}${
+                    serverCaps.cloudflareSharedDomains?.length
+                      ? ` + ${serverCaps.cloudflareSharedDomains.length} Cloudflare zone${
+                          serverCaps.cloudflareSharedDomains.length === 1 ? '' : 's'
+                        }`
+                      : ''
+                  } active in Find Domain.`
+                : 'Claim instant free domains inside OpenHost using the shared pool or your personal keys below.'}
             </p>
           </div>
 
@@ -1787,7 +1884,7 @@ export const AccountAndApisView: React.FC<{
               <span>Your Own Provider API Keys (Never Shared Across Users)</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Saved only for your browser workspace so every person uses their own Vercel, Dynv6, or deSEC account.
+              Saved only for your browser workspace so every person uses their own Vercel, Cloudflare, Dynv6, DuckDNS, or deSEC account.
             </p>
           </div>
           <button
@@ -1795,7 +1892,10 @@ export const AccountAndApisView: React.FC<{
             onClick={() => {
               onClearAllPersonalTokens();
               setVercelInput('');
+              setCloudflareInput('');
               setDynv6Input('');
+              setDuckdnsInput('');
+              setDuckdnsTestDomain('');
               setDesecInput('');
               setKeyError({});
               setKeyStatus({
@@ -1854,10 +1954,58 @@ export const AccountAndApisView: React.FC<{
           )}
         </div>
 
+        {/* Personal Cloudflare Token (Account & Free Subdomain Generator) */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-900">
+              2. Personal Cloudflare API Token (Unlock Free Subdomains &amp; Zone Sync)
+            </span>
+            <a
+              href="https://dash.cloudflare.com/profile/api-tokens"
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <span>Create Cloudflare Token</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <p className="text-[11px] text-slate-600">
+            Paste a Cloudflare API Token (Zone:DNS:Edit) to mint live subdomains under your own Cloudflare domains directly inside Find Domain and sync all DNS records automatically.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={cloudflareInput}
+              onChange={(e) => setCloudflareInput(e.target.value)}
+              placeholder="Paste your personal Cloudflare API token..."
+              className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              disabled={testingKey === 'cloudflare'}
+              onClick={handleVerifyAndSaveCloudflare}
+              className="px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {testingKey === 'cloudflare' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Verify &amp; Save Cloudflare Key</span>
+            </button>
+          </div>
+          {keyError.cloudflare && (
+            <div className="text-[11px] text-red-700 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{keyError.cloudflare}</span>
+            </div>
+          )}
+          {keyStatus.cloudflare && (
+            <div className="text-[11px] text-emerald-700 font-medium">{keyStatus.cloudflare}</div>
+          )}
+        </div>
+
         {/* Personal Dynv6 Token */}
         <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-xs font-bold text-slate-900">2. Personal Dynv6 HTTP Token (Optional Override)</span>
+            <span className="text-xs font-bold text-slate-900">3. Personal Dynv6 HTTP Token (Optional Override)</span>
             <a
               href="https://dynv6.com/keys"
               target="_blank"
@@ -1900,10 +2048,63 @@ export const AccountAndApisView: React.FC<{
           )}
         </div>
 
+        {/* Personal DuckDNS Token */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-900">4. Personal DuckDNS Token (.duckdns.org · Optional)</span>
+            <a
+              href="https://www.duckdns.org"
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-semibold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <span>Open DuckDNS</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <p className="text-[11px] text-slate-600">
+            Unlock instant .duckdns.org domains and live A/AAAA/TXT DNS updates directly inside OpenHost.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <input
+              type="password"
+              value={duckdnsInput}
+              onChange={(e) => setDuckdnsInput(e.target.value)}
+              placeholder="Paste your DuckDNS UUID token..."
+              className="sm:col-span-5 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-900"
+            />
+            <input
+              type="text"
+              value={duckdnsTestDomain}
+              onChange={(e) => setDuckdnsTestDomain(e.target.value)}
+              placeholder="Optional subdomain to test (e.g. myapp.duckdns.org)"
+              className="sm:col-span-4 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              disabled={testingKey === 'duckdns'}
+              onClick={handleVerifyAndSaveDuckdns}
+              className="sm:col-span-3 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {testingKey === 'duckdns' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Verify &amp; Save DuckDNS</span>
+            </button>
+          </div>
+          {keyError.duckdns && (
+            <div className="text-[11px] text-red-700 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{keyError.duckdns}</span>
+            </div>
+          )}
+          {keyStatus.duckdns && (
+            <div className="text-[11px] text-emerald-700 font-medium">{keyStatus.duckdns}</div>
+          )}
+        </div>
+
         {/* Personal deSEC Token */}
         <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-xs font-bold text-slate-900">3. Personal deSEC API Token (.dedyn.io · Optional)</span>
+            <span className="text-xs font-bold text-slate-900">5. Personal deSEC API Token (.dedyn.io · Optional)</span>
             <a
               href="https://desec.io/tokens"
               target="_blank"

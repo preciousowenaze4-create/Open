@@ -63,35 +63,37 @@ var CURATED_FREE_OPEN_DOMAINS = [
   { tld: ".v6.army", providerLabel: "Dynv6 Live Global DNS ($0 \xB7 Instant Live)" },
   { tld: ".dns.navy", providerLabel: "Dynv6 Live Global DNS ($0 \xB7 Instant Live)" },
   { tld: ".v6.navy", providerLabel: "Dynv6 Live Global DNS ($0 \xB7 Instant Live)" },
+  { tld: ".duckdns.org", providerLabel: "DuckDNS Live Global DNS ($0 \xB7 Instant Live)" },
   { tld: ".dedyn.io", providerLabel: "deSEC Live Global DNS ($0 \xB7 Instant Live)" },
-  { tld: ".qzz.io", providerLabel: "DigitalPlat Subdomain (Free \xB7 Cloudflare OK)" },
-  { tld: ".dpdns.org", providerLabel: "DigitalPlat Subdomain (Free \xB7 Cloudflare OK)" },
-  { tld: ".us.kg", providerLabel: "DigitalPlat Subdomain (Free \xB7 Cloudflare OK)" },
-  { tld: ".xx.kg", providerLabel: "DigitalPlat Subdomain (Free \xB7 Cloudflare OK)" },
-  { tld: ".myaddr.io", providerLabel: "Open Subdomain Registry ($0)" },
-  { tld: ".eu.org", providerLabel: "EU.org Free Domain Registry ($0)" },
-  { tld: ".pp.ua", providerLabel: "PP.UA Free Domain Registry ($0)" },
-  { tld: ".is-a.dev", providerLabel: "is-a.dev Developer Registry ($0)" },
-  { tld: ".js.org", providerLabel: "JS.org Open Registry ($0)" },
-  { tld: ".uk.to", providerLabel: "FreeDNS Open Registry ($0)" },
-  { tld: ".us.to", providerLabel: "FreeDNS Open Registry ($0)" },
-  { tld: ".fr.to", providerLabel: "FreeDNS Open Registry ($0)" },
-  { tld: ".uk.ms", providerLabel: "Open Subdomain Registry ($0)" },
-  { tld: ".de.cool", providerLabel: "Open Subdomain Registry ($0)" },
-  { tld: ".ch.tc", providerLabel: "Open Subdomain Registry ($0)" },
-  { tld: ".cloudns.ph", providerLabel: "ClouDNS Free Subdomain ($0)" },
-  { tld: ".cloudns.nz", providerLabel: "ClouDNS Free Subdomain ($0)" },
-  { tld: ".serv00.net", providerLabel: "Serv00 Free Web Registry ($0)" },
-  { tld: ".pages.dev", providerLabel: "Cloudflare Pages Host ($0)" },
-  { tld: ".workers.dev", providerLabel: "Cloudflare Workers Host ($0)" },
-  { tld: ".github.io", providerLabel: "GitHub Pages Host ($0)" },
-  { tld: ".vercel.app", providerLabel: "Vercel Edge Host ($0)" },
-  { tld: ".netlify.app", providerLabel: "Netlify Edge Host ($0)" },
-  { tld: ".onrender.com", providerLabel: "Render App Host ($0)" },
-  { tld: ".fly.dev", providerLabel: "Fly.io Edge Host ($0)" },
-  { tld: ".up.railway.app", providerLabel: "Railway App Host ($0)" }
+  { tld: ".qzz.io", providerLabel: "DigitalPlat Subdomain Registry" },
+  { tld: ".dpdns.org", providerLabel: "DigitalPlat Subdomain Registry" },
+  { tld: ".us.kg", providerLabel: "DigitalPlat Subdomain Registry" },
+  { tld: ".xx.kg", providerLabel: "DigitalPlat Subdomain Registry" },
+  { tld: ".myaddr.io", providerLabel: "Open Subdomain Registry" },
+  { tld: ".eu.org", providerLabel: "EU.org Domain Registry" },
+  { tld: ".pp.ua", providerLabel: "PP.UA Subdomain Registry" },
+  { tld: ".is-a.dev", providerLabel: "is-a.dev Developer Registry" },
+  { tld: ".js.org", providerLabel: "JS.org Open Registry" },
+  { tld: ".uk.to", providerLabel: "FreeDNS Open Registry" },
+  { tld: ".us.to", providerLabel: "FreeDNS Open Registry" },
+  { tld: ".fr.to", providerLabel: "FreeDNS Open Registry" },
+  { tld: ".uk.ms", providerLabel: "Open Subdomain Registry" },
+  { tld: ".de.cool", providerLabel: "Open Subdomain Registry" },
+  { tld: ".ch.tc", providerLabel: "Open Subdomain Registry" },
+  { tld: ".cloudns.ph", providerLabel: "ClouDNS Subdomain" },
+  { tld: ".cloudns.nz", providerLabel: "ClouDNS Subdomain" },
+  { tld: ".serv00.net", providerLabel: "Serv00 Web Registry" },
+  { tld: ".pages.dev", providerLabel: "Cloudflare Pages Host" },
+  { tld: ".workers.dev", providerLabel: "Cloudflare Workers Host" },
+  { tld: ".github.io", providerLabel: "GitHub Pages Host" },
+  { tld: ".vercel.app", providerLabel: "Vercel Edge Host" },
+  { tld: ".netlify.app", providerLabel: "Netlify Edge Host" },
+  { tld: ".onrender.com", providerLabel: "Render App Host" },
+  { tld: ".fly.dev", providerLabel: "Fly.io Edge Host" },
+  { tld: ".up.railway.app", providerLabel: "Railway App Host" }
 ];
 var DESEC_TLDS = /* @__PURE__ */ new Set([".dedyn.io"]);
+var DUCKDNS_TLDS = /* @__PURE__ */ new Set([".duckdns.org"]);
 var DYNV6_TLDS = /* @__PURE__ */ new Set([".dynv6.net", ".v6.rocks", ".dns.army", ".v6.army", ".dns.navy", ".v6.navy"]);
 var PRIORITY_GLOBAL_TLDS = [
   ".com",
@@ -302,9 +304,36 @@ function readEnvSecret(...keys) {
   }
   return "";
 }
-function getDesecEnvToken() {
-  return readEnvSecret(
+function readEnvSecretPool(...keys) {
+  const tokens = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const key of keys) {
+    const raw = process.env[key];
+    if (typeof raw !== "string") continue;
+    const cleaned = raw.trim().replace(/^["']+|["']+$/g, "").trim();
+    if (!cleaned) continue;
+    for (const part of cleaned.split(/[\s,;]+/)) {
+      const tok = part.trim();
+      if (tok && !seen.has(tok)) {
+        seen.add(tok);
+        tokens.push(tok);
+      }
+    }
+  }
+  return tokens;
+}
+function readHeaderToken(req, headerName) {
+  const raw = req.headers[headerName.toLowerCase()];
+  if (typeof raw === "string") return raw.trim();
+  if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0].trim();
+  return "";
+}
+function getDesecEnvTokens() {
+  return readEnvSecretPool(
+    "DESEC_API_TOKENS",
     "DESEC_API_TOKEN",
+    "DESEC_API_TOKEN_2",
+    "DESEC_API_TOKEN_3",
     "DESEC_TOKEN",
     "DESEC_API_KEY",
     "DESEC_KEY",
@@ -312,9 +341,17 @@ function getDesecEnvToken() {
     "NEXT_PUBLIC_DESEC_API_TOKEN"
   );
 }
-function getDynv6EnvToken() {
-  return readEnvSecret(
+function getDesecEnvToken() {
+  return getDesecEnvTokens()[0] || "";
+}
+function getDynv6EnvTokens() {
+  return readEnvSecretPool(
+    "DYNV6_API_TOKENS",
     "DYNV6_API_TOKEN",
+    "DYNV6_API_TOKEN_2",
+    "DYNV6_API_TOKEN_3",
+    "DYNV6_API_TOKEN_4",
+    "DYNV6_API_TOKEN_5",
     "DYNV6_TOKEN",
     "DYNV6_HTTP_TOKEN",
     "DYNV6_API_KEY",
@@ -322,6 +359,125 @@ function getDynv6EnvToken() {
     "VITE_DYNV6_API_TOKEN",
     "NEXT_PUBLIC_DYNV6_API_TOKEN"
   );
+}
+function getDuckdnsEnvTokens() {
+  return readEnvSecretPool(
+    "DUCKDNS_API_TOKENS",
+    "DUCKDNS_API_TOKEN",
+    "DUCKDNS_API_TOKEN_2",
+    "DUCKDNS_API_TOKEN_3",
+    "DUCKDNS_TOKEN",
+    "DUCKDNS_KEY",
+    "VITE_DUCKDNS_API_TOKEN"
+  );
+}
+function getDuckdnsEnvToken() {
+  return getDuckdnsEnvTokens()[0] || "";
+}
+function getCloudflareSharedEnvConfig() {
+  const tokens = readEnvSecretPool(
+    "CLOUDFLARE_SHARED_API_TOKENS",
+    "CLOUDFLARE_SHARED_API_TOKEN",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_TOKEN"
+  );
+  const domainsRaw = readEnvSecret("CLOUDFLARE_SHARED_DOMAINS", "CLOUDFLARE_SHARED_ZONES");
+  const domains = Array.from(
+    new Set(
+      domainsRaw.split(/[\s,;]+/).map((d) => d.trim().toLowerCase().replace(/^\.+|\.+$/g, "")).filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))
+    )
+  );
+  return { tokens, domains };
+}
+var cfZonesCache = /* @__PURE__ */ new Map();
+async function fetchCloudflareZonesForToken(token, isServerShared, allowedDomains) {
+  const cleanTok = token.trim();
+  if (!cleanTok || cleanTok.length < 10) return [];
+  const cacheKey = `${isServerShared ? "srv" : "usr"}:${cleanTok}:${allowedDomains ? Array.from(allowedDomains).sort().join(",") : "*"}`;
+  const cached = cfZonesCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1e3) {
+    return cached.zones;
+  }
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3200);
+    const resp = await fetch("https://api.cloudflare.com/client/v4/zones?per_page=50&status=active", {
+      headers: {
+        Authorization: `Bearer ${cleanTok}`,
+        "Content-Type": "application/json"
+      },
+      signal: ctl.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    if (!data?.success || !Array.isArray(data.result)) return [];
+    const mapped = [];
+    for (const z of data.result) {
+      const rootDomain = String(z.name || "").toLowerCase().trim();
+      if (!rootDomain) continue;
+      if (allowedDomains && allowedDomains.size > 0 && !allowedDomains.has(rootDomain)) continue;
+      mapped.push({
+        zoneId: String(z.id),
+        rootDomain,
+        tld: `.${rootDomain}`,
+        nameservers: Array.isArray(z.name_servers) ? z.name_servers.map((n) => String(n).toLowerCase().trim()).filter(Boolean) : [],
+        accountLabel: String(z.account?.name || "Cloudflare DNS"),
+        token: cleanTok,
+        isServerShared
+      });
+    }
+    cfZonesCache.set(cacheKey, { zones: mapped, fetchedAt: Date.now() });
+    return mapped;
+  } catch {
+    return [];
+  }
+}
+async function listDynamicCloudflareSharedRoots(userCfToken) {
+  const results = [];
+  const seenRoots = /* @__PURE__ */ new Set();
+  const cleanUserCf = (userCfToken || "").trim();
+  if (cleanUserCf.length >= 10) {
+    const userZones = await fetchCloudflareZonesForToken(cleanUserCf, false);
+    for (const z of userZones) {
+      if (!seenRoots.has(z.rootDomain)) {
+        seenRoots.add(z.rootDomain);
+        results.push(z);
+      }
+    }
+  }
+  const sharedCfg = getCloudflareSharedEnvConfig();
+  if (sharedCfg.tokens.length > 0 && sharedCfg.domains.length > 0) {
+    const allowed = new Set(sharedCfg.domains);
+    for (const tok of sharedCfg.tokens) {
+      const sharedZones = await fetchCloudflareZonesForToken(tok, true, allowed);
+      for (const z of sharedZones) {
+        if (!seenRoots.has(z.rootDomain)) {
+          seenRoots.add(z.rootDomain);
+          results.push(z);
+        }
+      }
+    }
+  }
+  return results;
+}
+async function resolveCloudflareSubdomainTarget(fqdn, userCfToken) {
+  const clean = fqdn.toLowerCase().trim().replace(/\.+$/, "");
+  if (!clean) return null;
+  const zones = await listDynamicCloudflareSharedRoots(userCfToken);
+  for (const z of zones) {
+    if (clean.endsWith(`.${z.rootDomain}`)) {
+      const subLabel = clean.slice(0, clean.length - z.rootDomain.length - 1);
+      if (subLabel && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(subLabel)) {
+        return {
+          ...z,
+          fqdn: clean,
+          subLabel
+        };
+      }
+    }
+  }
+  return null;
 }
 var cachedDesecSignupStatus = null;
 async function checkDesecSignupAvailable() {
@@ -364,30 +520,47 @@ async function checkDesecSignupAvailable() {
   }
 }
 function getDomainCapabilities() {
+  const cfCfg = getCloudflareSharedEnvConfig();
   return {
     desecConfigured: Boolean(getDesecEnvToken()),
-    dynv6Configured: Boolean(getDynv6EnvToken()),
+    dynv6Configured: getDynv6EnvTokens().length > 0,
+    dynv6PoolSize: getDynv6EnvTokens().length,
+    duckdnsConfigured: getDuckdnsEnvTokens().length > 0,
+    cloudflareSharedDomains: cfCfg.tokens.length > 0 ? cfCfg.domains : [],
     desecSignupOpen: cachedDesecSignupStatus ? cachedDesecSignupStatus.open : false,
     geminiConfigured: Boolean(readEnvSecret("GEMINI_API_KEY", "GOOGLE_GENAI_API_KEY")),
     publicDnsActive: true,
-    perUserApis: ["vercel", "cloudflare", "dynv6_personal", "desec_personal"]
+    perUserApis: ["vercel", "cloudflare", "dynv6_personal", "duckdns_personal", "desec_personal"]
   };
 }
-async function getDomainCapabilitiesLive() {
-  const desecStatus = await checkDesecSignupAvailable();
+async function getDomainCapabilitiesLive(userCfToken) {
+  const [desecStatus, dynamicCfRoots] = await Promise.all([
+    checkDesecSignupAvailable(),
+    listDynamicCloudflareSharedRoots(userCfToken)
+  ]);
   return {
     desecConfigured: Boolean(getDesecEnvToken()),
-    dynv6Configured: Boolean(getDynv6EnvToken()),
+    dynv6Configured: getDynv6EnvTokens().length > 0,
+    dynv6PoolSize: getDynv6EnvTokens().length,
+    duckdnsConfigured: getDuckdnsEnvTokens().length > 0,
+    cloudflareSharedDomains: dynamicCfRoots.map((z) => z.rootDomain),
     desecSignupOpen: desecStatus.open,
     desecReason: desecStatus.reason,
     geminiConfigured: Boolean(readEnvSecret("GEMINI_API_KEY", "GOOGLE_GENAI_API_KEY")),
     publicDnsActive: true,
-    perUserApis: ["vercel", "cloudflare", "dynv6_personal", "desec_personal"]
+    perUserApis: ["vercel", "cloudflare", "dynv6_personal", "duckdns_personal", "desec_personal"]
   };
 }
 function isDesecDomain(domainOrTld) {
   const low = domainOrTld.toLowerCase().trim();
   for (const t of DESEC_TLDS) {
+    if (low === t || low.endsWith(t)) return true;
+  }
+  return false;
+}
+function isDuckdnsDomain(domainOrTld) {
+  const low = domainOrTld.toLowerCase().trim();
+  for (const t of DUCKDNS_TLDS) {
     if (low === t || low.endsWith(t)) return true;
   }
   return false;
@@ -401,7 +574,7 @@ function isDynv6Domain(domainOrTld) {
 }
 var liveParentCache = /* @__PURE__ */ new Map();
 async function isParentSuffixAlive(tld, authority) {
-  if (isDynv6Domain(tld) || isDesecDomain(tld)) return true;
+  if (isDynv6Domain(tld) || isDesecDomain(tld) || isDuckdnsDomain(tld)) return true;
   const suffixHost = tld.replace(/^\./, "").toLowerCase().trim();
   if (!suffixHost) return false;
   const soaRecords = Array.isArray(authority) ? authority.filter((a) => a.type === 6 && a.name) : [];
@@ -455,7 +628,7 @@ async function isRdapRegistered(domain) {
     return "unknown";
   }
 }
-async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
+async function checkRealDomainAvailability(domain, tld, isFree, providerLabel, cfRootsSet = /* @__PURE__ */ new Set(), userTokens = {}) {
   const start = Date.now();
   let available = false;
   let dnsStatus = "Checking...";
@@ -464,7 +637,24 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
   const caps = getDomainCapabilities();
   const isDesec = isDesecDomain(tld);
   const isDynv6 = isDynv6Domain(tld);
-  const registrationType = isDesec || isDynv6 ? "live_api" : isFree ? "external_free" : "icann_registrar";
+  const isDuckdns = isDuckdnsDomain(tld);
+  const isCfShared = cfRootsSet.has(tld.replace(/^\./, "").toLowerCase());
+  const registrationType = isDesec || isDynv6 || isDuckdns || isCfShared ? "live_api" : isFree ? "external_free" : "icann_registrar";
+  const makeLiveAvailableLabel = () => {
+    if (isDesec) {
+      return caps.desecConfigured || userTokens.desec ? "Available \xB7 1-Click Live DNS Ready (deSEC)" : "Available \xB7 Live DNS via deSEC (.dedyn.io)";
+    }
+    if (isDuckdns) {
+      return caps.duckdnsConfigured || userTokens.duckdns ? "Available \xB7 1-Click Live DNS Ready (DuckDNS)" : "Available \xB7 Live DNS via DuckDNS";
+    }
+    if (isCfShared) {
+      return "Available \xB7 1-Click Live Cloudflare Subdomain";
+    }
+    if (isDynv6) {
+      return caps.dynv6Configured || userTokens.dynv6 ? "Available \xB7 1-Click Live DNS Ready (No ID)" : "Available \xB7 Free Live DNS via Dynv6 (No ID)";
+    }
+    return "Available \xB7 Ready to Connect Inside OpenHost";
+  };
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2200);
@@ -478,7 +668,7 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
         nameservers = nsData.Answer.filter((a) => a.type === 2).map((a) => a.data.replace(/\.$/, ""));
       }
       if (nsData.Status === 3) {
-        const parentOk = await isParentSuffixAlive(tld, nsData.Authority);
+        const parentOk = isCfShared || await isParentSuffixAlive(tld, nsData.Authority);
         if (parentOk) {
           if (registrationType === "icann_registrar") {
             const rdapState = await isRdapRegistered(domain);
@@ -488,11 +678,11 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
               lookupSource = "RDAP Registry (Live)";
             } else {
               available = true;
-              dnsStatus = "Available at Registrar \xB7 Ready to Connect";
+              dnsStatus = "Available to Register & Connect Inside OpenHost";
             }
           } else {
             available = true;
-            dnsStatus = isDesec ? caps.desecConfigured ? "Available \xB7 1-Click Live DNS Ready (deSEC)" : "Available \xB7 Free Live DNS via deSEC (.dedyn.io)" : isDynv6 ? caps.dynv6Configured ? "Available \xB7 1-Click Live DNS Ready (No ID)" : "Available \xB7 Free Live DNS via Dynv6 (No ID)" : "Available \xB7 Free Public Registry";
+            dnsStatus = makeLiveAvailableLabel();
           }
         } else {
           available = false;
@@ -527,7 +717,7 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
               available = false;
               dnsStatus = "Active Site Online";
             } else if (aData.Status === 0 || aData.Status === 3) {
-              const parentOk = await isParentSuffixAlive(tld, aData.Authority || nsData.Authority);
+              const parentOk = isCfShared || await isParentSuffixAlive(tld, aData.Authority || nsData.Authority);
               if (parentOk) {
                 if (registrationType === "icann_registrar") {
                   const rdapState = await isRdapRegistered(domain);
@@ -537,11 +727,11 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
                     lookupSource = "RDAP Registry (Live)";
                   } else {
                     available = true;
-                    dnsStatus = "Available at Registrar \xB7 Ready to Connect";
+                    dnsStatus = "Unregistered \xB7 Connect Once Owned";
                   }
                 } else {
                   available = true;
-                  dnsStatus = isDesec ? caps.desecConfigured ? "Available \xB7 1-Click Live DNS Ready (deSEC)" : "Available \xB7 Free Live DNS via deSEC (.dedyn.io)" : isDynv6 ? caps.dynv6Configured ? "Available \xB7 1-Click Live DNS Ready (No ID)" : "Available \xB7 Free Live DNS via Dynv6 (No ID)" : "Available \xB7 Free Public Registry";
+                  dnsStatus = makeLiveAvailableLabel();
                 }
               } else {
                 available = false;
@@ -564,7 +754,7 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
     name: domain.slice(0, domain.length - tld.length),
     tld,
     available,
-    isFree,
+    isFree: registrationType === "live_api",
     registrationType,
     providerLabel,
     dnsStatus,
@@ -573,53 +763,49 @@ async function checkRealDomainAvailability(domain, tld, isFree, providerLabel) {
     lookupSource
   };
 }
-var OPEN_REGISTRIES_SET = /* @__PURE__ */ new Set([
-  ".qzz.io",
-  ".dpdns.org",
-  ".us.kg",
-  ".xx.kg",
-  ".myaddr.io",
-  ".eu.org",
-  ".pp.ua",
-  ".is-a.dev",
-  ".js.org",
-  ".uk.to",
-  ".us.to",
-  ".fr.to",
-  ".uk.ms",
-  ".de.cool",
-  ".ch.tc",
-  ".cloudns.ph",
-  ".cloudns.nz",
-  ".serv00.net",
-  ".pages.dev",
-  ".workers.dev",
-  ".github.io",
-  ".vercel.app",
-  ".netlify.app",
-  ".onrender.com",
-  ".fly.dev",
-  ".up.railway.app"
-]);
-async function getLiveSearchTargets(domainType, filterText, explicitExt, desecSignupOpen) {
+async function getLiveSearchTargets(domainType, filterText, explicitExt, options) {
   const catalog = await getLivePublicSuffixCatalog();
   const cleanFilter = filterText.trim().toLowerCase().replace(/^https?:\/\//i, "");
   const normalizedExt = cleanFilter ? cleanFilter.startsWith(".") ? cleanFilter : `.${cleanFilter}` : "";
   const targetExt = explicitExt || normalizedExt;
-  const canClaimLive = (tld) => isDynv6Domain(tld) || isDesecDomain(tld) && desecSignupOpen;
-  let targets = targetExt ? [...catalog.freeTargets, ...catalog.allTargets.filter((t) => !t.isFree)] : domainType === "tech_dev" ? catalog.freeTargets.filter((t) => OPEN_REGISTRIES_SET.has(t.tld)) : domainType === "all_open" ? catalog.freeTargets.filter((t) => !isDesecDomain(t.tld) || desecSignupOpen) : catalog.freeTargets.filter((t) => canClaimLive(t.tld));
+  const cfTargets = options.cfZones.map(
+    (z) => ({
+      tld: z.tld,
+      isFree: true,
+      providerLabel: z.isServerShared ? `Cloudflare Live Subdomain (${z.rootDomain} \xB7 $0 Instant)` : `Your Cloudflare Zone (${z.rootDomain} \xB7 $0 Instant)`
+    })
+  );
+  const cfTldSet = new Set(cfTargets.map((c) => c.tld));
+  const allowDesec = options.desecSignupOpen || options.hasPersonalDesec;
+  const allowDuckdns = options.duckdnsReady;
+  const liveInAppPool = [
+    ...cfTargets,
+    ...catalog.freeTargets.filter((t) => isDynv6Domain(t.tld)),
+    ...allowDuckdns ? catalog.freeTargets.filter((t) => isDuckdnsDomain(t.tld)) : [],
+    ...allowDesec ? catalog.freeTargets.filter((t) => isDesecDomain(t.tld)) : []
+  ];
+  let targets = targetExt ? [
+    ...liveInAppPool,
+    ...catalog.allTargets.filter(
+      (t) => !isDynv6Domain(t.tld) && !isDuckdnsDomain(t.tld) && !isDesecDomain(t.tld) && !cfTldSet.has(t.tld)
+    )
+  ] : liveInAppPool;
   if (domainType === "instant_live") {
-    targets = targets.filter((t) => canClaimLive(t.tld));
+    targets = targets.filter(
+      (t) => isDynv6Domain(t.tld) || cfTldSet.has(t.tld) || allowDuckdns && isDuckdnsDomain(t.tld) || allowDesec && isDesecDomain(t.tld)
+    );
   } else if (domainType === "dynv6_core") {
     targets = targets.filter((t) => isDynv6Domain(t.tld));
   } else if (domainType === "army_zones") {
     targets = targets.filter((t) => t.tld === ".dns.army" || t.tld === ".v6.army");
   } else if (domainType === "navy_zones") {
     targets = targets.filter((t) => t.tld === ".dns.navy" || t.tld === ".v6.navy");
+  } else if (domainType === "duckdns_live") {
+    targets = allowDuckdns ? targets.filter((t) => isDuckdnsDomain(t.tld)) : [];
   } else if (domainType === "desec_live") {
-    targets = desecSignupOpen ? targets.filter((t) => t.tld === ".dedyn.io") : [];
-  } else if (domainType === "tech_dev") {
-    targets = targets.filter((t) => OPEN_REGISTRIES_SET.has(t.tld));
+    targets = allowDesec ? targets.filter((t) => t.tld === ".dedyn.io") : [];
+  } else if (domainType === "cloudflare_sub") {
+    targets = targets.filter((t) => cfTldSet.has(t.tld));
   }
   if (targetExt) {
     const exactMatches = targets.filter((t) => t.tld === targetExt);
@@ -627,14 +813,12 @@ async function getLiveSearchTargets(domainType, filterText, explicitExt, desecSi
     const partialMatches = targets.filter(
       (t) => t.tld !== targetExt && !t.tld.endsWith(targetExt) && (t.tld.includes(cleanFilter) || t.providerLabel.toLowerCase().includes(cleanFilter))
     );
-    const combined = [...exactMatches, ...endsWithMatches, ...partialMatches].filter(
-      (t) => !isDesecDomain(t.tld) || desecSignupOpen
-    );
-    if (exactMatches.length === 0 && !isDesecDomain(targetExt) && /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)) {
+    const combined = [...exactMatches, ...endsWithMatches, ...partialMatches];
+    if (exactMatches.length === 0 && !isDesecDomain(targetExt) && !isDuckdnsDomain(targetExt) && /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)) {
       combined.unshift({
         tld: targetExt,
         isFree: false,
-        providerLabel: "IANA / Public DNS Extension"
+        providerLabel: "Existing Domain Lookup"
       });
     }
     return combined;
@@ -650,30 +834,37 @@ app.get("/api/domains/tlds/stats", async (_req, res) => {
     totalExtensions: catalog.allTargets.length
   });
 });
-app.get("/api/domains/tlds/catalog", async (_req, res) => {
-  const [catalog, caps] = await Promise.all([
+app.get("/api/domains/tlds/catalog", async (req, res) => {
+  const userCf = readHeaderToken(req, "x-cloudflare-token");
+  const userDuck = readHeaderToken(req, "x-duckdns-token");
+  const userDesec = readHeaderToken(req, "x-desec-token");
+  const [catalog, caps, cfZones] = await Promise.all([
     getLivePublicSuffixCatalog(),
-    getDomainCapabilitiesLive()
+    getDomainCapabilitiesLive(userCf),
+    listDynamicCloudflareSharedRoots(userCf)
   ]);
-  const instant = catalog.freeTargets.filter((t) => isDynv6Domain(t.tld) || isDesecDomain(t.tld) && caps.desecSignupOpen).map((t) => ({ ...t, group: "instant" }));
-  const openFree = catalog.freeTargets.filter((t) => !isDynv6Domain(t.tld) && !isDesecDomain(t.tld)).slice(0, 60).map((t) => ({ ...t, group: "open_free" }));
-  const globalIcann = catalog.icannTlds.slice(0, 120).map((tld) => {
-    const freeMatch = catalog.freeTargets.find((f) => f.tld === tld);
-    return {
-      tld,
-      isFree: Boolean(freeMatch),
-      providerLabel: freeMatch ? freeMatch.providerLabel : "IANA / ICANN Official Extension",
-      group: "global"
-    };
-  });
+  const duckdnsReady = caps.duckdnsConfigured || Boolean(userDuck);
+  const desecReady = caps.desecSignupOpen || Boolean(userDesec);
+  const cfInstant = cfZones.map((z) => ({
+    tld: z.tld,
+    isFree: true,
+    providerLabel: z.isServerShared ? `Cloudflare Live Subdomain (${z.rootDomain} \xB7 $0 Instant)` : `Your Cloudflare Zone (${z.rootDomain} \xB7 $0 Instant)`,
+    group: "instant"
+  }));
+  const coreInstant = catalog.freeTargets.filter(
+    (t) => isDynv6Domain(t.tld) || duckdnsReady && isDuckdnsDomain(t.tld) || desecReady && isDesecDomain(t.tld)
+  ).map((t) => ({ ...t, group: "instant" }));
+  const instant = [...cfInstant, ...coreInstant];
   res.json({
-    source: "IANA Root Zone & Mozilla Public Suffix List (Live)",
-    totalCount: catalog.allTargets.length,
+    source: "OpenHost Live In-App Domain Registries",
+    totalCount: instant.length,
     desecSignupOpen: caps.desecSignupOpen,
     dynv6Configured: caps.dynv6Configured,
+    duckdnsConfigured: caps.duckdnsConfigured,
+    cloudflareSharedDomains: cfZones.map((z) => z.rootDomain),
     instant,
-    openFree,
-    globalIcann
+    openFree: [],
+    globalIcann: []
   });
 });
 app.get("/api/domains/search", async (req, res) => {
@@ -684,15 +875,30 @@ app.get("/api/domains/search", async (req, res) => {
   if (!cleanName || cleanName.length < 2) {
     return res.status(400).json({ error: "Enter at least 2 alphanumeric characters for your app name." });
   }
+  const userCf = readHeaderToken(req, "x-cloudflare-token");
+  const userDynv6 = readHeaderToken(req, "x-dynv6-token");
+  const userDuck = readHeaderToken(req, "x-duckdns-token");
+  const userDesec = readHeaderToken(req, "x-desec-token");
   const filterText = (req.query.tldFilter || "").toLowerCase().trim();
   const domainType = (req.query.domainType || "").trim();
-  const mode = req.query.mode === "all" || Boolean(filterText) || Boolean(explicitExt) || domainType === "tech_dev" ? "all" : "free";
+  const mode = req.query.mode === "all" || Boolean(filterText) || Boolean(explicitExt) ? "all" : "free";
   const page = Math.max(1, parseInt(req.query.page || "1", 10) || 1);
   const limit = Math.min(30, Math.max(10, parseInt(req.query.limit || "24", 10) || 24));
   const rawCursor = req.query.cursor !== void 0 ? parseInt(String(req.query.cursor), 10) : NaN;
   const startCursor = Number.isFinite(rawCursor) && rawCursor >= 0 ? rawCursor : (page - 1) * limit;
-  const caps = await getDomainCapabilitiesLive();
-  const targets = await getLiveSearchTargets(domainType, filterText, explicitExt, caps.desecSignupOpen);
+  const [caps, cfZones] = await Promise.all([
+    getDomainCapabilitiesLive(userCf),
+    listDynamicCloudflareSharedRoots(userCf)
+  ]);
+  const cfRootsSet = new Set(cfZones.map((z) => z.rootDomain));
+  const duckdnsReady = caps.duckdnsConfigured || Boolean(userDuck);
+  const hasPersonalDesec = Boolean(userDesec);
+  const targets = await getLiveSearchTargets(domainType, filterText, explicitExt, {
+    desecSignupOpen: caps.desecSignupOpen,
+    duckdnsReady,
+    cfZones,
+    hasPersonalDesec
+  });
   if (targets.length === 0 || startCursor >= targets.length) {
     return res.json({
       query: cleanName,
@@ -724,7 +930,9 @@ app.get("/api/domains/search", async (req, res) => {
           `${cleanName}${item.tld}`,
           item.tld,
           item.isFree,
-          item.providerLabel
+          item.providerLabel,
+          cfRootsSet,
+          { dynv6: userDynv6, duckdns: userDuck, desec: userDesec }
         )
       )
     );
@@ -734,7 +942,8 @@ app.get("/api/domains/search", async (req, res) => {
       const item = batchChecks[i];
       if (!item.available) continue;
       if (mode === "free" && item.registrationType !== "live_api") continue;
-      if (item.tld === ".dedyn.io" && !caps.desecSignupOpen) continue;
+      if (item.tld === ".dedyn.io" && !caps.desecSignupOpen && !hasPersonalDesec) continue;
+      if (item.tld === ".duckdns.org" && !duckdnsReady) continue;
       availableResults.push(item);
       if (availableResults.length >= limit) {
         break;
@@ -820,7 +1029,7 @@ app.get("/api/domains/whois", async (req, res) => {
     res.json({
       domain: cleanDomain,
       registered,
-      registrar: registrar || (cleanDomain.endsWith(".dedyn.io") ? "deSEC e.V. (Subdomain Registry)" : isDynv6Domain(cleanDomain) ? "Dynv6 (Subdomain Registry)" : void 0),
+      registrar: registrar || (cleanDomain.endsWith(".dedyn.io") ? "deSEC e.V. (Subdomain Registry)" : isDuckdnsDomain(cleanDomain) ? "DuckDNS (Subdomain Registry)" : isDynv6Domain(cleanDomain) ? "Dynv6 (Subdomain Registry)" : void 0),
       status: Array.isArray(rdap?.status) ? rdap.status : [],
       createdDate,
       expiryDate,
@@ -919,8 +1128,9 @@ app.get("/api/domains/ssl-check", async (req, res) => {
   });
   res.json(result);
 });
-app.get("/api/domains/capabilities", async (_req, res) => {
-  res.json(await getDomainCapabilitiesLive());
+app.get("/api/domains/capabilities", async (req, res) => {
+  const userCf = readHeaderToken(req, "x-cloudflare-token");
+  res.json(await getDomainCapabilitiesLive(userCf));
 });
 async function dynv6Fetch(endpoint, token, options = {}) {
   const resp = await fetch(`https://dynv6.com/api/v2${endpoint}`, {
@@ -1103,13 +1313,49 @@ app.post("/api/desec/dns/delete", async (req, res) => {
     res.status(400).json({ error: err.message || "Failed to delete deSEC DNS record." });
   }
 });
+async function dynv6FindOrPickToken(cleanDomain, userToken) {
+  const explicit = String(userToken || "").trim();
+  const candidates = explicit ? [explicit] : getDynv6EnvTokens();
+  for (const tok of candidates) {
+    const zones = await dynv6Fetch("/zones", tok).catch(() => null);
+    if (!Array.isArray(zones)) continue;
+    const match = zones.find((z) => String(z.name || "").toLowerCase() === cleanDomain);
+    if (match) return { token: tok, zone: match };
+  }
+  return { token: candidates[0] || "", zone: null };
+}
+async function duckdnsUpdateRequest(params) {
+  const qs = new URLSearchParams({
+    domains: params.label,
+    token: params.token.trim(),
+    verbose: "true"
+  });
+  if (params.clear) {
+    qs.set("clear", "true");
+  } else {
+    if (params.ip !== void 0) qs.set("ip", params.ip);
+    if (params.ipv6 !== void 0) qs.set("ipv6", params.ipv6);
+    if (params.txt !== void 0) qs.set("txt", params.txt);
+  }
+  const resp = await fetch(`https://www.duckdns.org/update?${qs.toString()}`);
+  const text = (await resp.text()).trim();
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const ok = resp.ok && lines[0] === "OK";
+  if (!ok) {
+    throw new Error(
+      lines.join(" ") || "DuckDNS rejected update (verify subdomain availability & token quota)."
+    );
+  }
+  return { raw: text, lines };
+}
 app.post("/api/domains/verify-dynv6", async (req, res) => {
-  const token = String(req.body?.dynv6Token || getDynv6EnvToken()).trim();
-  if (!token || token.length < 6) {
-    return res.status(400).json({ error: "Configure DYNV6_API_TOKEN in Vercel Environment Variables." });
+  const explicit = String(req.body?.dynv6Token || "").trim();
+  const tokens = explicit ? [explicit] : getDynv6EnvTokens();
+  if (tokens.length === 0 || tokens[0].length < 6) {
+    return res.status(400).json({ error: "Configure DYNV6_API_TOKEN or paste your personal Dynv6 token." });
   }
   try {
-    const zones = await dynv6Fetch("/zones", token);
+    const zones = await dynv6Fetch("/zones", tokens[0]);
     res.json({
       verified: true,
       zonesCount: Array.isArray(zones) ? zones.length : 0
@@ -1118,8 +1364,28 @@ app.post("/api/domains/verify-dynv6", async (req, res) => {
     res.status(400).json({ error: err.message || "Could not verify Dynv6 HTTP Token." });
   }
 });
+app.post("/api/domains/verify-duckdns", async (req, res) => {
+  const token = String(req.body?.duckdnsToken || getDuckdnsEnvToken()).trim();
+  const rawTestDomain = cleanDomainInput(req.body?.testDomain || "");
+  if (!token || token.length < 12) {
+    return res.status(400).json({ error: "Paste a valid DuckDNS token (from duckdns.org)." });
+  }
+  if (!/^[a-z0-9-]{20,}$/i.test(token)) {
+    return res.status(400).json({ error: "DuckDNS token format looks invalid (expected UUID token from duckdns.org)." });
+  }
+  if (rawTestDomain && isDuckdnsDomain(rawTestDomain)) {
+    const label = rawTestDomain.replace(/\.duckdns\.org$/, "");
+    try {
+      await duckdnsUpdateRequest({ label, token });
+      return res.json({ verified: true, testDomain: rawTestDomain });
+    } catch (err) {
+      return res.status(400).json({ error: err?.message || "DuckDNS token check failed for that subdomain." });
+    }
+  }
+  return res.json({ verified: true });
+});
 app.post("/api/domains/provision", async (req, res) => {
-  const { domain, desecToken, dynv6Token } = req.body || {};
+  const { domain, desecToken, dynv6Token, duckdnsToken, cloudflareToken } = req.body || {};
   const cleanDomain = String(domain || "").toLowerCase().trim();
   if (!cleanDomain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cleanDomain)) {
     return res.status(400).json({ error: "Valid domain name is required." });
@@ -1131,7 +1397,7 @@ app.post("/api/domains/provision", async (req, res) => {
         provisionedLive: false,
         needsApiKey: "DESEC_API_TOKEN",
         provider: "deSEC Live Global DNS",
-        message: "DESEC_API_TOKEN is not active on this server yet. Add it in Vercel Environment Variables and redeploy."
+        message: "Add DESEC_API_TOKEN or save your personal deSEC token in Account & Own APIs."
       });
     }
     try {
@@ -1166,31 +1432,81 @@ app.post("/api/domains/provision", async (req, res) => {
       });
     }
   }
-  if (isDynv6Domain(cleanDomain)) {
-    const token = String(dynv6Token || getDynv6EnvToken()).trim();
+  if (isDuckdnsDomain(cleanDomain)) {
+    const token = String(duckdnsToken || getDuckdnsEnvToken()).trim();
     if (!token) {
+      return res.json({
+        provisionedLive: false,
+        needsApiKey: "DUCKDNS_API_TOKEN",
+        provider: "DuckDNS Live Global DNS",
+        message: "Add DUCKDNS_API_TOKEN in environment variables or save your personal DuckDNS token in Account & Own APIs."
+      });
+    }
+    const label = cleanDomain.replace(/\.duckdns\.org$/, "");
+    try {
+      await duckdnsUpdateRequest({ label, token, ip: "216.198.79.1" });
+      return res.status(201).json({
+        provisionedLive: true,
+        verifiedGlobal: true,
+        domain: cleanDomain,
+        provider: "DuckDNS Live Global DNS",
+        nameservers: ["ns1.duckdns.org", "ns2.duckdns.org", "ns3.duckdns.org"],
+        message: `${cleanDomain} is now LIVE on DuckDNS global DNS!`
+      });
+    } catch (err) {
+      return res.status(400).json({
+        provisionedLive: false,
+        error: err?.message || `DuckDNS rejected "${cleanDomain}". Make sure "${label}" is added in your DuckDNS account (up to 5 free domains per token).`
+      });
+    }
+  }
+  if (isDynv6Domain(cleanDomain)) {
+    const explicitTok = String(dynv6Token || "").trim();
+    const candidateTokens = explicitTok ? [explicitTok] : getDynv6EnvTokens();
+    if (candidateTokens.length === 0) {
       return res.json({
         provisionedLive: false,
         needsApiKey: "DYNV6_API_TOKEN",
         provider: "Dynv6 Free Global DNS (No ID)",
-        message: "DYNV6_API_TOKEN is not active on this server yet. Add it in Vercel Environment Variables and redeploy."
+        message: "DYNV6_API_TOKEN is not active on this server yet. Add it in environment variables or save your personal Dynv6 key."
       });
     }
     try {
-      const existingZones = await dynv6Fetch("/zones", token).catch(() => []);
-      const existingMatch = Array.isArray(existingZones) ? existingZones.find((z) => String(z.name || "").toLowerCase() === cleanDomain) : null;
-      const created = existingMatch || await dynv6Fetch("/zones", token, {
-        method: "POST",
-        body: JSON.stringify({ name: cleanDomain })
-      });
-      return res.status(201).json({
-        provisionedLive: true,
-        verifiedGlobal: true,
-        zoneId: created?.id,
-        domain: created?.name || cleanDomain,
-        provider: "Dynv6 Live Global DNS",
-        nameservers: ["ns1.dynv6.com", "ns2.dynv6.com"],
-        message: `${cleanDomain} is now LIVE on global DNS (ns1.dynv6.com, ns2.dynv6.com)!`
+      const lookup = await dynv6FindOrPickZonePool(cleanDomain, explicitTok);
+      if (lookup.zone) {
+        return res.status(201).json({
+          provisionedLive: true,
+          verifiedGlobal: true,
+          zoneId: lookup.zone.id,
+          domain: lookup.zone.name || cleanDomain,
+          provider: "Dynv6 Live Global DNS",
+          nameservers: ["ns1.dynv6.com", "ns2.dynv6.com"],
+          message: `${cleanDomain} is now LIVE on global DNS (ns1.dynv6.com, ns2.dynv6.com)!`
+        });
+      }
+      let lastErr = null;
+      for (const tok of candidateTokens) {
+        try {
+          const created = await dynv6Fetch("/zones", tok, {
+            method: "POST",
+            body: JSON.stringify({ name: cleanDomain })
+          });
+          return res.status(201).json({
+            provisionedLive: true,
+            verifiedGlobal: true,
+            zoneId: created?.id,
+            domain: created?.name || cleanDomain,
+            provider: "Dynv6 Live Global DNS",
+            nameservers: ["ns1.dynv6.com", "ns2.dynv6.com"],
+            message: `${cleanDomain} is now LIVE on global DNS (ns1.dynv6.com, ns2.dynv6.com)!`
+          });
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      return res.status(400).json({
+        provisionedLive: false,
+        error: lastErr?.message || "Could not provision domain on Dynv6."
       });
     } catch (err) {
       return res.status(400).json({
@@ -1199,13 +1515,56 @@ app.post("/api/domains/provision", async (req, res) => {
       });
     }
   }
+  const cfSubTarget = await resolveCloudflareSubdomainTarget(cleanDomain, String(cloudflareToken || ""));
+  if (cfSubTarget) {
+    try {
+      const existingRecs = await cloudflareFetch(
+        `/zones/${encodeURIComponent(cfSubTarget.zoneId)}/dns_records?name=${encodeURIComponent(cleanDomain)}`,
+        cfSubTarget.token
+      ).catch(() => []);
+      if (!Array.isArray(existingRecs) || existingRecs.length === 0) {
+        await cloudflareFetch(
+          `/zones/${encodeURIComponent(cfSubTarget.zoneId)}/dns_records`,
+          cfSubTarget.token,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              type: "A",
+              name: cleanDomain,
+              content: "216.198.79.1",
+              ttl: 1,
+              proxied: false
+            })
+          }
+        );
+      }
+      return res.status(201).json({
+        provisionedLive: true,
+        verifiedGlobal: true,
+        domain: cleanDomain,
+        rootDomain: cfSubTarget.rootDomain,
+        cloudflareZoneName: cfSubTarget.rootDomain,
+        provider: `Cloudflare Live Subdomain (${cfSubTarget.rootDomain})`,
+        nameservers: cfSubTarget.nameservers,
+        message: `${cleanDomain} is now LIVE on Cloudflare global DNS (${cfSubTarget.nameservers.join(", ")})!`
+      });
+    } catch (err) {
+      return res.status(400).json({
+        provisionedLive: false,
+        error: err?.message || `Could not provision ${cleanDomain} on Cloudflare.`
+      });
+    }
+  }
   return res.status(400).json({
     provisionedLive: false,
-    error: "Only live auto-registering domains (.dynv6.net, .v6.rocks, .dns.army, .v6.army, .dns.navy, .v6.navy, or .dedyn.io) can be claimed directly here."
+    error: "Use an instant 1-click free extension (.dynv6.net, .v6.rocks, .dns.army, .v6.army, .dns.navy, .v6.navy, .duckdns.org, .dedyn.io, or an active Cloudflare shared zone) directly inside OpenHost."
   });
 });
+async function dynv6FindOrPickZonePool(cleanDomain, userToken) {
+  return dynv6FindOrPickToken(cleanDomain, userToken);
+}
 app.post("/api/domains/deprovision", async (req, res) => {
-  const { domain, desecToken, dynv6Token } = req.body || {};
+  const { domain, desecToken, dynv6Token, duckdnsToken, cloudflareToken } = req.body || {};
   const cleanDomain = String(domain || "").toLowerCase().trim();
   if (!cleanDomain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cleanDomain)) {
     return res.status(400).json({ error: "Valid domain name is required." });
@@ -1222,33 +1581,207 @@ app.post("/api/domains/deprovision", async (req, res) => {
       return res.json({ deprovisioned: false, provider: "deSEC", message: err?.message });
     }
   }
-  if (isDynv6Domain(cleanDomain)) {
-    const token = String(dynv6Token || getDynv6EnvToken()).trim();
+  if (isDuckdnsDomain(cleanDomain)) {
+    const token = String(duckdnsToken || getDuckdnsEnvToken()).trim();
     if (!token) {
+      return res.json({ deprovisioned: false, provider: "DuckDNS", message: "No DuckDNS token configured." });
+    }
+    try {
+      const label = cleanDomain.replace(/\.duckdns\.org$/, "");
+      await duckdnsUpdateRequest({ label, token, clear: true });
+      return res.json({ deprovisioned: true, provider: "DuckDNS" });
+    } catch (err) {
+      return res.json({ deprovisioned: false, provider: "DuckDNS", message: err?.message });
+    }
+  }
+  if (isDynv6Domain(cleanDomain)) {
+    const explicit = String(dynv6Token || "").trim();
+    const lookup = await dynv6FindOrPickToken(cleanDomain, explicit);
+    if (!lookup.token) {
       return res.json({ deprovisioned: false, provider: "Dynv6", message: "No Dynv6 token configured." });
     }
     try {
-      const zones = await dynv6Fetch("/zones", token).catch(() => []);
-      const zone = Array.isArray(zones) ? zones.find((z) => String(z.name || "").toLowerCase() === cleanDomain) : null;
-      if (zone) {
-        await dynv6Fetch(`/zones/${zone.id}`, token, { method: "DELETE" });
+      if (lookup.zone) {
+        await dynv6Fetch(`/zones/${lookup.zone.id}`, lookup.token, { method: "DELETE" });
       }
       return res.json({ deprovisioned: true, provider: "Dynv6" });
     } catch (err) {
       return res.json({ deprovisioned: false, provider: "Dynv6", message: err?.message });
     }
   }
+  const cfSubTarget = await resolveCloudflareSubdomainTarget(cleanDomain, String(cloudflareToken || ""));
+  if (cfSubTarget) {
+    try {
+      const recs = await cloudflareFetch(
+        `/zones/${encodeURIComponent(cfSubTarget.zoneId)}/dns_records?name=${encodeURIComponent(cleanDomain)}`,
+        cfSubTarget.token
+      ).catch(() => []);
+      if (Array.isArray(recs)) {
+        for (const r of recs) {
+          await cloudflareFetch(
+            `/zones/${encodeURIComponent(cfSubTarget.zoneId)}/dns_records/${encodeURIComponent(r.id)}`,
+            cfSubTarget.token,
+            { method: "DELETE" }
+          ).catch(() => {
+          });
+        }
+      }
+      return res.json({ deprovisioned: true, provider: "Cloudflare Subdomain" });
+    } catch (err) {
+      return res.json({ deprovisioned: false, provider: "Cloudflare Subdomain", message: err?.message });
+    }
+  }
   return res.json({ deprovisioned: false, provider: "external" });
+});
+app.post("/api/duckdns/dns/upsert", async (req, res) => {
+  const { domain, type, host, value, duckdnsToken } = req.body || {};
+  const cleanDomain = cleanDomainInput(domain);
+  const token = String(duckdnsToken || getDuckdnsEnvToken()).trim();
+  if (!isDuckdnsDomain(cleanDomain)) {
+    return res.status(400).json({ error: "Live DuckDNS sync applies to .duckdns.org domains." });
+  }
+  if (!token) {
+    return res.status(400).json({ error: "DUCKDNS_API_TOKEN is not configured." });
+  }
+  const label = cleanDomain.replace(/\.duckdns\.org$/, "");
+  const cleanType = String(type || "A").toUpperCase().trim();
+  const cleanVal = String(value || "").trim();
+  const cleanHost = String(host || "@").toLowerCase().trim();
+  if (cleanHost !== "@" && cleanHost !== "" && cleanHost !== cleanDomain) {
+    if (cleanHost !== "_acme-challenge" && cleanType !== "TXT") {
+      return res.status(400).json({
+        error: "DuckDNS supports A, AAAA, and TXT records directly on your registered .duckdns.org domain."
+      });
+    }
+  }
+  try {
+    if (cleanType === "A") {
+      await duckdnsUpdateRequest({ label, token, ip: cleanVal });
+    } else if (cleanType === "AAAA") {
+      await duckdnsUpdateRequest({ label, token, ipv6: cleanVal });
+    } else if (cleanType === "TXT") {
+      await duckdnsUpdateRequest({ label, token, txt: cleanVal });
+    } else {
+      return res.status(400).json({
+        error: `DuckDNS supports A, AAAA, and TXT records natively (cannot publish ${cleanType} on DuckDNS).`
+      });
+    }
+    res.json({ success: true, domain: cleanDomain });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Failed to publish DNS record to DuckDNS." });
+  }
+});
+app.post("/api/duckdns/dns/delete", async (req, res) => {
+  const { domain, type, duckdnsToken } = req.body || {};
+  const cleanDomain = cleanDomainInput(domain);
+  const token = String(duckdnsToken || getDuckdnsEnvToken()).trim();
+  if (!cleanDomain || !token || !type) {
+    return res.status(400).json({ error: "Domain, type, and DuckDNS token are required." });
+  }
+  const label = cleanDomain.replace(/\.duckdns\.org$/, "");
+  const cleanType = String(type).toUpperCase().trim();
+  try {
+    if (cleanType === "TXT") {
+      await duckdnsUpdateRequest({ label, token, txt: "", clear: true });
+    } else if (cleanType === "A") {
+      await duckdnsUpdateRequest({ label, token, ip: "", clear: true });
+    } else if (cleanType === "AAAA") {
+      await duckdnsUpdateRequest({ label, token, ipv6: "", clear: true });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Failed to delete DuckDNS DNS record." });
+  }
+});
+app.post("/api/cloudflare/subdomain-dns/upsert", async (req, res) => {
+  const { domain, type, host, value, previousValue, priority, proxied, cloudflareToken } = req.body || {};
+  const cleanDomain = cleanDomainInput(domain);
+  const subTarget = await resolveCloudflareSubdomainTarget(cleanDomain, String(cloudflareToken || ""));
+  if (!subTarget) {
+    return res.status(400).json({ error: "This domain does not belong to an active Cloudflare subdomain zone." });
+  }
+  const cleanType = String(type || "A").toUpperCase().trim();
+  const cleanHost = String(host || "@").toLowerCase().trim().replace(/\.+$/, "");
+  const fqdnRecord = cleanHost === "@" || cleanHost === "" || cleanHost === cleanDomain ? cleanDomain : cleanHost.endsWith(`.${cleanDomain}`) ? cleanHost : `${cleanHost}.${cleanDomain}`;
+  if (fqdnRecord !== cleanDomain && !fqdnRecord.endsWith(`.${cleanDomain}`)) {
+    return res.status(403).json({ error: "Record host must belong strictly to your claimed subdomain." });
+  }
+  const cleanVal = String(value || "").trim().replace(/\.+$/, "");
+  const prevVal = previousValue ? String(previousValue).trim().replace(/\.+$/, "").toLowerCase() : "";
+  try {
+    const existing = await cloudflareFetch(
+      `/zones/${encodeURIComponent(subTarget.zoneId)}/dns_records?name=${encodeURIComponent(fqdnRecord)}&type=${encodeURIComponent(cleanType)}`,
+      subTarget.token
+    ).catch(() => []);
+    const match = Array.isArray(existing) ? existing.find(
+      (r) => String(r.content || "").trim().toLowerCase() === cleanVal.toLowerCase()
+    ) || (prevVal ? existing.find(
+      (r) => String(r.content || "").trim().toLowerCase() === prevVal
+    ) : cleanType === "CNAME" ? existing[0] : null) : null;
+    const payload = {
+      type: cleanType,
+      name: fqdnRecord,
+      content: cleanVal,
+      ttl: 1,
+      proxied: cleanType === "A" || cleanType === "AAAA" || cleanType === "CNAME" ? Boolean(proxied) : false
+    };
+    if (cleanType === "MX" || cleanType === "SRV") {
+      payload.priority = typeof priority === "number" && Number.isFinite(priority) ? priority : 10;
+    }
+    const record = match ? await cloudflareFetch(
+      `/zones/${encodeURIComponent(subTarget.zoneId)}/dns_records/${encodeURIComponent(match.id)}`,
+      subTarget.token,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    ) : await cloudflareFetch(
+      `/zones/${encodeURIComponent(subTarget.zoneId)}/dns_records`,
+      subTarget.token,
+      { method: "POST", body: JSON.stringify(payload) }
+    );
+    res.json({ success: true, domain: cleanDomain, recordId: record?.id });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Failed to publish Cloudflare subdomain DNS record." });
+  }
+});
+app.post("/api/cloudflare/subdomain-dns/delete", async (req, res) => {
+  const { domain, type, host, value, cloudflareToken } = req.body || {};
+  const cleanDomain = cleanDomainInput(domain);
+  const subTarget = await resolveCloudflareSubdomainTarget(cleanDomain, String(cloudflareToken || ""));
+  if (!subTarget) {
+    return res.status(400).json({ error: "This domain does not belong to an active Cloudflare subdomain zone." });
+  }
+  const cleanType = String(type || "A").toUpperCase().trim();
+  const cleanHost = String(host || "@").toLowerCase().trim().replace(/\.+$/, "");
+  const fqdnRecord = cleanHost === "@" || cleanHost === "" || cleanHost === cleanDomain ? cleanDomain : cleanHost.endsWith(`.${cleanDomain}`) ? cleanHost : `${cleanHost}.${cleanDomain}`;
+  const cleanVal = value ? String(value).trim().replace(/\.+$/, "").toLowerCase() : "";
+  try {
+    const existing = await cloudflareFetch(
+      `/zones/${encodeURIComponent(subTarget.zoneId)}/dns_records?name=${encodeURIComponent(fqdnRecord)}&type=${encodeURIComponent(cleanType)}`,
+      subTarget.token
+    ).catch(() => []);
+    const match = Array.isArray(existing) ? (cleanVal ? existing.find((r) => String(r.content || "").trim().toLowerCase() === cleanVal) : existing[0]) || existing[0] : null;
+    if (match) {
+      await cloudflareFetch(
+        `/zones/${encodeURIComponent(subTarget.zoneId)}/dns_records/${encodeURIComponent(match.id)}`,
+        subTarget.token,
+        { method: "DELETE" }
+      );
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || "Failed to delete Cloudflare subdomain DNS record." });
+  }
 });
 app.post("/api/dynv6/dns/upsert", async (req, res) => {
   const { domain, type, host, value, previousValue, priority, dynv6Token } = req.body || {};
   const cleanDomain = String(domain || "").toLowerCase().trim();
-  const token = String(dynv6Token || getDynv6EnvToken()).trim();
+  const explicitTok = String(dynv6Token || "").trim();
   if (!isDynv6Domain(cleanDomain)) {
     return res.status(400).json({
       error: "Live Dynv6 sync applies to .dynv6.net, .v6.rocks, .dns.army, .v6.army, .dns.navy, and .v6.navy zones."
     });
   }
+  const lookup = await dynv6FindOrPickToken(cleanDomain, explicitTok);
+  const token = lookup.token;
   if (!token) {
     return res.status(400).json({ error: "DYNV6_API_TOKEN is missing in server environment variables." });
   }
@@ -1259,13 +1792,22 @@ app.post("/api/dynv6/dns/upsert", async (req, res) => {
   const cleanVal = String(value || "").trim().replace(/\.+$/, "");
   const prevVal = previousValue ? String(previousValue).trim().replace(/\.+$/, "").toLowerCase() : "";
   try {
-    const zones = await dynv6Fetch("/zones", token);
-    let zone = Array.isArray(zones) ? zones.find((z) => String(z.name || "").toLowerCase() === cleanDomain) : null;
+    let zone = lookup.zone;
     if (!zone) {
-      zone = await dynv6Fetch("/zones", token, {
-        method: "POST",
-        body: JSON.stringify({ name: cleanDomain })
-      });
+      const candidates = explicitTok ? [explicitTok] : getDynv6EnvTokens();
+      for (const tok of candidates) {
+        try {
+          zone = await dynv6Fetch("/zones", tok, {
+            method: "POST",
+            body: JSON.stringify({ name: cleanDomain })
+          });
+          if (zone) break;
+        } catch {
+        }
+      }
+      if (!zone) {
+        throw new Error(`Could not locate or create zone "${cleanDomain}" on Dynv6.`);
+      }
     }
     const zoneId = zone.id;
     if (isApex && cleanType === "A") {
@@ -1325,14 +1867,15 @@ app.post("/api/dynv6/dns/upsert", async (req, res) => {
 app.post("/api/dynv6/dns/delete", async (req, res) => {
   const { domain, type, host, value, dynv6Token } = req.body || {};
   const cleanDomain = String(domain || "").toLowerCase().trim();
-  const token = String(dynv6Token || getDynv6EnvToken()).trim();
-  if (!cleanDomain || !token || !type) {
-    return res.status(400).json({ error: "Domain, type, and Dynv6 token are required." });
+  const explicitTok = String(dynv6Token || "").trim();
+  if (!cleanDomain || !type) {
+    return res.status(400).json({ error: "Domain and type are required." });
   }
   try {
-    const zones = await dynv6Fetch("/zones", token);
-    const zone = Array.isArray(zones) ? zones.find((z) => String(z.name || "").toLowerCase() === cleanDomain) : null;
-    if (!zone) return res.json({ success: true });
+    const lookup = await dynv6FindOrPickToken(cleanDomain, explicitTok);
+    const token = lookup.token;
+    const zone = lookup.zone;
+    if (!token || !zone) return res.json({ success: true });
     const cleanTypeUpper = String(type).toUpperCase().trim();
     const cleanHost = String(host || "@").toLowerCase().trim();
     const isApex = cleanHost === "@" || cleanHost === "" || cleanHost === cleanDomain;
@@ -2170,14 +2713,51 @@ app.post("/api/dns/auto-fetch", async (req, res) => {
       } catch {
       }
     }
+    if (!cloudflareMeta) {
+      const cfSub = await resolveCloudflareSubdomainTarget(cleanDomain, cfToken).catch(() => null);
+      if (cfSub) {
+        try {
+          sourcesChecked.push("Cloudflare Subdomain API");
+          const subRecs = await cloudflareFetch(
+            `/zones/${encodeURIComponent(cfSub.zoneId)}/dns_records?name=${encodeURIComponent(cleanDomain)}&per_page=100`,
+            cfSub.token
+          );
+          cloudflareMeta = cfSub.isServerShared ? null : {
+            zoneId: cfSub.zoneId,
+            zoneName: cfSub.rootDomain,
+            status: "active",
+            nameservers: cfSub.nameservers,
+            accountLabel: cfSub.accountLabel
+          };
+          if (Array.isArray(subRecs)) {
+            primarySource = "cloudflare_api";
+            for (const r of subRecs) {
+              pushRecord({
+                id: String(r.id),
+                type: r.type,
+                host: normalizeHostLabel(r.name, cleanDomain),
+                value: r.content,
+                ttl: r.ttl === 1 ? 300 : r.ttl,
+                priority: r.priority,
+                proxied: Boolean(r.proxied),
+                cloudflareRecordId: cfSub.isServerShared ? void 0 : String(r.id),
+                source: "Cloudflare Subdomain API"
+              });
+            }
+          }
+        } catch {
+        }
+      }
+    }
     let dynv6ZoneFound = false;
-    const effDynv6Token = String(dynv6Token || getDynv6EnvToken()).trim();
-    if (isDynv6Domain(cleanDomain) && effDynv6Token) {
+    const explicitDynv6 = typeof dynv6Token === "string" ? dynv6Token.trim() : "";
+    if (isDynv6Domain(cleanDomain) && (explicitDynv6 || getDynv6EnvTokens().length > 0)) {
       try {
         sourcesChecked.push("Dynv6 Live API");
-        const zones = await dynv6Fetch("/zones", effDynv6Token);
-        const zone = Array.isArray(zones) ? zones.find((z) => String(z.name || "").toLowerCase() === cleanDomain) : null;
-        if (zone) {
+        const lookup = await dynv6FindOrPickToken(cleanDomain, explicitDynv6);
+        const zone = lookup.zone;
+        const effDynv6Token = lookup.token;
+        if (zone && effDynv6Token) {
           dynv6ZoneFound = true;
           primarySource = "dynv6_api";
           if (zone.ipv4address) {
@@ -2678,18 +3258,20 @@ app.post("/api/vercel/connect-domain", async (req, res) => {
       }
     }
     let dnsSynced = false;
-    const effDynv6 = String(dynv6Token || getDynv6EnvToken()).trim();
+    const explicitDynv6 = typeof dynv6Token === "string" ? dynv6Token.trim() : "";
     const effDesec = String(desecToken || getDesecEnvToken()).trim();
-    if (isDynv6Domain(cleanDomain) && effDynv6) {
-      const zones = await dynv6Fetch("/zones", effDynv6).catch(() => []);
-      let zone = Array.isArray(zones) ? zones.find((z) => String(z.name || "").toLowerCase() === cleanDomain) : null;
-      if (!zone) {
+    const effDuckdns = String(req.body?.duckdnsToken || getDuckdnsEnvToken()).trim();
+    if (isDynv6Domain(cleanDomain) && (explicitDynv6 || getDynv6EnvTokens().length > 0)) {
+      const lookup = await dynv6FindOrPickToken(cleanDomain, explicitDynv6);
+      const effDynv6 = lookup.token;
+      let zone = lookup.zone;
+      if (!zone && effDynv6) {
         zone = await dynv6Fetch("/zones", effDynv6, {
           method: "POST",
           body: JSON.stringify({ name: cleanDomain })
-        });
+        }).catch(() => null);
       }
-      if (zone) {
+      if (zone && effDynv6) {
         await dynv6Fetch(`/zones/${zone.id}`, effDynv6, {
           method: "PATCH",
           body: JSON.stringify({ ipv4address: "216.198.79.1" })
@@ -2711,6 +3293,16 @@ app.post("/api/vercel/connect-domain", async (req, res) => {
         }
         dnsSynced = true;
       }
+    } else if (isDuckdnsDomain(cleanDomain) && effDuckdns) {
+      const label = cleanDomain.replace(/\.duckdns\.org$/, "");
+      await duckdnsUpdateRequest({ label, token: effDuckdns, ip: "216.198.79.1" }).catch(() => {
+      });
+      const txtRec = recordsToApply.find((r) => r.type === "TXT");
+      if (txtRec) {
+        await duckdnsUpdateRequest({ label, token: effDuckdns, txt: txtRec.value }).catch(() => {
+        });
+      }
+      dnsSynced = true;
     } else if (isDesecDomain(cleanDomain) && effDesec) {
       const existingDom = await desecFetch(`/domains/${encodeURIComponent(cleanDomain)}/`, effDesec).catch(
         () => null
@@ -2747,6 +3339,30 @@ app.post("/api/vercel/connect-domain", async (req, res) => {
         });
       }
       dnsSynced = true;
+    } else {
+      const cfSubTarget = await resolveCloudflareSubdomainTarget(cleanDomain, String(cloudflareToken || "")).catch(
+        () => null
+      );
+      if (cfSubTarget) {
+        for (const rec of recordsToApply) {
+          await cloudflareFetch(
+            `/zones/${encodeURIComponent(cfSubTarget.zoneId)}/dns_records`,
+            cfSubTarget.token,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                type: rec.type,
+                name: rec.host === "@" ? cleanDomain : `${rec.host}.${cleanDomain}`,
+                content: rec.value,
+                ttl: 1,
+                proxied: false
+              })
+            }
+          ).catch(() => {
+          });
+        }
+        dnsSynced = true;
+      }
     }
     let verified = Boolean(domainData?.verified);
     if (!verified) {

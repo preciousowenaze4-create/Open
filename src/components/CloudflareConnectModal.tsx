@@ -21,8 +21,10 @@ interface CloudflareConnectModalProps {
   initialDomain?: DomainRecord | null;
   initialCustomDomain?: string;
   sessionTokensByDomain: Record<string, string>;
+  cloudflareAccountToken?: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
   onSaveSessionToken: (domainId: string, token: string) => void;
   onOpenNameservers: (domain: DomainRecord) => void;
   onDomainUpdated: (domain: DomainRecord) => void;
@@ -45,8 +47,10 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
   initialDomain,
   initialCustomDomain,
   sessionTokensByDomain,
+  cloudflareAccountToken,
   desecToken,
   dynv6Token,
+  duckdnsToken,
   onSaveSessionToken,
   onOpenNameservers,
   onDomainUpdated,
@@ -64,7 +68,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
     initialDomain?.cloudflareAccountLabel || ''
   );
   const [apiToken, setApiToken] = useState<string>(
-    (initialDomain?.id && sessionTokensByDomain[initialDomain.id]) || ''
+    (initialDomain?.id && sessionTokensByDomain[initialDomain.id]) || cloudflareAccountToken || ''
   );
   const [zones, setZones] = useState<CfZone[]>([]);
   const [selectedZoneId, setSelectedZoneId] = useState('');
@@ -90,7 +94,8 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
     if (selectedDomainObj) {
       setCustomDomain(selectedDomainObj.domain);
       setAccountLabel(selectedDomainObj.cloudflareAccountLabel || '');
-      const savedToken = sessionTokensByDomain[selectedDomainObj.id] || '';
+      const savedToken =
+        sessionTokensByDomain[selectedDomainObj.id] || cloudflareAccountToken || '';
       setApiToken(savedToken);
       setZones([]);
       setSelectedZoneId(selectedDomainObj.cloudflareZoneId || '');
@@ -110,7 +115,7 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
       setError('');
       setSuccess('');
     }
-  }, [selectedDomainId]);
+  }, [selectedDomainId, cloudflareAccountToken]);
 
   useEffect(() => {
     if (!initialDomain && initialCustomDomain) {
@@ -152,10 +157,11 @@ export const CloudflareConnectModal: React.FC<CloudflareConnectModalProps> = ({
     try {
       const res = await autoFetchDnsRecordsRealTime({
         domain: target,
-        cloudflareToken: apiToken.trim() || undefined,
+        cloudflareToken: (apiToken.trim() || cloudflareAccountToken?.trim()) || undefined,
         zoneId: selectedZoneId || undefined,
         desecToken: desecToken || undefined,
         dynv6Token: dynv6Token || undefined,
+        duckdnsToken: duckdnsToken || undefined,
       });
 
       setAutoFetchData(res);

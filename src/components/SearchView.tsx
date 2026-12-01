@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { DomainSearchCategory, DomainSearchResult, PortalSection } from '../types';
 import {
-  getExtensionRegistrationGuide,
   getTldCatalogRealTime,
   searchDomainsRealTime,
   TldCatalogResponse,
@@ -16,7 +15,6 @@ import {
   Zap,
   Copy,
   ChevronDown,
-  ExternalLink,
   Link2,
   X,
 } from 'lucide-react';
@@ -31,6 +29,8 @@ interface SearchViewProps {
   onSaveDesecToken?: (token: string) => void;
   dynv6Token?: string;
   onSaveDynv6Token?: (token: string) => void;
+  duckdnsToken?: string;
+  cloudflareToken?: string;
 }
 
 export const SearchView: React.FC<SearchViewProps> = ({
@@ -43,6 +43,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onSaveDesecToken,
   dynv6Token = '',
   onSaveDynv6Token,
+  duckdnsToken = '',
+  cloudflareToken = '',
 }) => {
   const [appName, setAppName] = useState('');
   const [tldFilter, setTldFilter] = useState('');
@@ -62,13 +64,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const loadMoreTriggerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    void desecToken;
     void onSaveDesecToken;
-    void dynv6Token;
     void onSaveDynv6Token;
 
     let active = true;
-    getTldCatalogRealTime()
+    getTldCatalogRealTime({
+      cloudflareToken: cloudflareToken || undefined,
+      duckdnsToken: duckdnsToken || undefined,
+      desecToken: desecToken || undefined,
+    })
       .then((res) => {
         if (!active) return;
         setCatalog(res);
@@ -77,15 +81,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [cloudflareToken, duckdnsToken, desecToken, onSaveDesecToken, onSaveDynv6Token]);
 
   const allDropdownTlds = useMemo(() => {
     if (!catalog) return new Set<string>();
-    return new Set([
-      ...catalog.instant.map((t) => t.tld),
-      ...catalog.openFree.map((t) => t.tld),
-      ...catalog.globalIcann.map((t) => t.tld),
-    ]);
+    return new Set(catalog.instant.map((t) => t.tld));
   }, [catalog]);
 
   const normalizedFilter = useMemo(() => {
@@ -96,7 +96,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const dropdownValue = useMemo(() => {
     if (!normalizedFilter) {
-      return searchCategory === 'tech_dev' ? '__open_free__' : '';
+      if (searchCategory === 'cloudflare_sub') return '__cf_sub__';
+      if (searchCategory === 'duckdns_live') return '__duckdns__';
+      if (searchCategory === 'dynv6_core') return '__dynv6__';
+      return '';
     }
     return allDropdownTlds.has(normalizedFilter) ? normalizedFilter : '__custom__';
   }, [normalizedFilter, searchCategory, allDropdownTlds]);
@@ -107,7 +110,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   }, [appName]);
 
   const effectiveMode: 'free' | 'all' =
-    normalizedFilter || hasExplicitExtInQuery || searchCategory === 'tech_dev' ? 'all' : 'free';
+    normalizedFilter || hasExplicitExtInQuery ? 'all' : 'free';
 
   useEffect(() => {
     const clean = appName.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
@@ -126,7 +129,17 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }, 260);
 
     return () => clearTimeout(timer);
-  }, [appName, normalizedFilter, effectiveMode, searchCategory]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    appName,
+    normalizedFilter,
+    effectiveMode,
+    searchCategory,
+    dynv6Token,
+    duckdnsToken,
+    desecToken,
+    cloudflareToken,
+  ]);
 
   const filterOutClaimedDomains = async (items: DomainSearchResult[]) => {
     const ownedSet = new Set(ownedDomains.map((d) => d.toLowerCase()));
@@ -180,6 +193,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
         limit: 24,
         tldFilter: filter,
         signal: controller.signal,
+        dynv6Token: dynv6Token || undefined,
+        duckdnsToken: duckdnsToken || undefined,
+        desecToken: desecToken || undefined,
+        cloudflareToken: cloudflareToken || undefined,
       });
 
       const cleanBatch = await filterOutClaimedDomains(data.results || []);
@@ -233,6 +250,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     );
     observer.observe(target);
     return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasMore, loadingMore, loading, nextCursor, page, appName, effectiveMode, normalizedFilter, searchCategory]);
 
   const handleCopyDomain = (domainName: string) => {
@@ -254,7 +272,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           {isAcquiring ? (
             <>
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Registering Live...</span>
+              <span>Claiming Live...</span>
             </>
           ) : (
             <>
@@ -267,31 +285,24 @@ export const SearchView: React.FC<SearchViewProps> = ({
       );
     }
 
-    const guide = getExtensionRegistrationGuide(item.tld, item.domain);
     return (
       <div className="flex flex-wrap items-center gap-2">
         {onConnectExistingDomain && (
           <button
             type="button"
             onClick={() => onConnectExistingDomain(item.domain)}
-            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Link2 className="w-3.5 h-3.5 text-blue-600" />
-            <span>Connect Existing</span>
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Connect Inside OpenHost</span>
           </button>
         )}
-        <a
-          href={guide.portalUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap"
-        >
-          <span>{guide.portalLabel}</span>
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
       </div>
     );
   };
+
+  const hasCloudflareRoots = (catalog?.cloudflareSharedDomains?.length || 0) > 0;
+  const hasDuckdns = Boolean(catalog?.duckdnsConfigured || duckdnsToken.trim());
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -317,23 +328,35 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
       {/* Unified Live Search Bar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-              Find &amp; Connect a Live Domain
+              Find &amp; Claim a Free Live Domain
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              Live Google DNS &amp; RDAP lookup. Unavailable or suspended extensions are hidden automatically before display.
+              1-click free domains claimed and managed 100% inside OpenHost with live global DNS &amp; nameservers.
             </p>
           </div>
-          {results.length > 0 && (
-            <span className="text-xs font-semibold text-emerald-700 tabular-nums">
-              {results.length} available
-            </span>
-          )}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {results.length > 0 && (
+              <span className="text-xs font-semibold text-emerald-700 tabular-nums">
+                {results.length} ready to claim
+              </span>
+            )}
+            {onConnectExistingDomain && (
+              <button
+                type="button"
+                onClick={() => onConnectExistingDomain(appName.trim().includes('.') ? appName.trim() : '')}
+                className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5 text-blue-600" />
+                <span>Already own a domain? Connect Inside OpenHost</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Single Unified Search Bar: Domain Name + Extension Dropdown + Extension Input */}
+        {/* Single Unified Search Bar: Domain Name + Extension Dropdown + Custom Lookup */}
         <div className="flex flex-col md:flex-row items-stretch bg-slate-50 border border-slate-300 focus-within:border-blue-600 focus-within:bg-white rounded-2xl overflow-hidden transition-colors">
           {/* 1. Domain / Brand Name */}
           <div className="relative flex-1 min-w-0">
@@ -368,7 +391,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
           <div className="h-px md:h-auto md:w-px bg-slate-200" />
 
-          {/* 2. Dynamic Extension Dropdown (from live IANA & Public Suffix catalogs) */}
+          {/* 2. Dynamic Extension Dropdown (In-App Live Claimable Only) */}
           <div className="relative md:w-56 shrink-0 bg-white/70 md:bg-transparent">
             <select
               aria-label="Select extension"
@@ -376,9 +399,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
               onChange={(e) => {
                 const val = e.target.value;
                 if (val === '__custom__') return;
-                if (val === '__open_free__') {
+                if (val === '__cf_sub__') {
                   setTldFilter('');
-                  setSearchCategory('tech_dev');
+                  setSearchCategory('cloudflare_sub');
+                  return;
+                }
+                if (val === '__duckdns__') {
+                  setTldFilter('');
+                  setSearchCategory('duckdns_live');
+                  return;
+                }
+                if (val === '__dynv6__') {
+                  setTldFilter('');
+                  setSearchCategory('dynv6_core');
                   return;
                 }
                 setSearchCategory('');
@@ -386,31 +419,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
               }}
               className="w-full h-full appearance-none bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none cursor-pointer"
             >
-              <option value="">Instant Live ($0 1-Click)</option>
-              <option value="__open_free__">Open Free Registries ($0 External)</option>
+              <option value="">All Free In-App Domains ($0)</option>
+              <option value="__dynv6__">Dynv6 Zones (.dynv6.net &amp; more)</option>
+              {hasDuckdns && <option value="__duckdns__">DuckDNS (.duckdns.org)</option>}
+              {hasCloudflareRoots && <option value="__cf_sub__">Cloudflare Subdomains</option>}
               {catalog && catalog.instant.length > 0 && (
                 <optgroup label="Instant 1-Click Live DNS ($0)">
                   {catalog.instant.map((item) => (
                     <option key={`inst-${item.tld}`} value={item.tld}>
                       {item.tld} ($0 Instant)
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {catalog && catalog.globalIcann.length > 0 && (
-                <optgroup label="Global &amp; Country Extensions (IANA)">
-                  {catalog.globalIcann.map((item) => (
-                    <option key={`glob-${item.tld}`} value={item.tld}>
-                      {item.tld}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {catalog && catalog.openFree.length > 0 && (
-                <optgroup label="Open Free Registries ($0)">
-                  {catalog.openFree.map((item) => (
-                    <option key={`free-${item.tld}`} value={item.tld}>
-                      {item.tld} ($0)
                     </option>
                   ))}
                 </optgroup>
@@ -424,7 +441,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
           <div className="h-px md:h-auto md:w-px bg-slate-200" />
 
-          {/* 3. Direct Custom Extension Input (.com, .ng, .dynv6.net, etc.) */}
+          {/* 3. Filter Extension or Check Owned External Domain */}
           <div className="relative md:w-48 shrink-0">
             <input
               type="text"
@@ -432,13 +449,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              aria-label="Type custom extension"
+              aria-label="Filter extension"
               value={tldFilter}
               onChange={(e) => {
                 setSearchCategory('');
                 setTldFilter(e.target.value);
               }}
-              placeholder="Or type .com, .ng"
+              placeholder="Filter .dynv6.net, .com"
               className="w-full bg-transparent pl-3.5 pr-8 py-3 text-xs sm:text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none"
             />
             {tldFilter && (
@@ -497,12 +514,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
       )}
 
       {!appName.trim() && results.length === 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 text-center space-y-2.5">
           <Globe className="w-9 h-9 text-blue-600 mx-auto" />
-          <div className="text-base font-bold text-slate-900">Live Global Domain Search</div>
+          <div className="text-base font-bold text-slate-900">Instant In-App Domain Claim</div>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Enter a name above for instant live free domains, or pick/type any extension like{' '}
-            <strong>.qzz.io</strong>, <strong>.com</strong>, or <strong>.ng</strong>.
+            Type any name above to claim a free live domain inside OpenHost (
+            <strong>.dynv6.net</strong>, <strong>.v6.rocks</strong>, <strong>.dns.army</strong>,{' '}
+            {hasDuckdns && <><strong>.duckdns.org</strong>, </>}
+            {hasCloudflareRoots && catalog?.cloudflareSharedDomains?.slice(0, 2).map((root) => (
+              <React.Fragment key={root}>
+                <strong>.{root}</strong>,{' '}
+              </React.Fragment>
+            ))}
+            and more) — or connect an existing domain without leaving your portal.
           </p>
         </div>
       )}
@@ -510,8 +534,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {!loading && appName.trim().length >= 2 && results.length === 0 && !error && (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
           <div className="text-sm font-semibold text-slate-800">
-            No claimable available matches found for this filter.
+            No unclaimed free domains matched this filter.
           </div>
+          {onConnectExistingDomain && (
+            <button
+              type="button"
+              onClick={() => onConnectExistingDomain(appName.trim().includes('.') ? appName.trim() : '')}
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5 text-blue-600" />
+              <span>Connect an Owned Domain Inside OpenHost</span>
+            </button>
+          )}
           {hasMore && (
             <button
               type="button"
@@ -561,27 +595,25 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     {isInstant && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                         <Zap className="w-3 h-3" />
-                        Instant Live
+                        Instant Free Live
                       </span>
                     )}
                     <span className="text-xs text-slate-500">· {item.providerLabel}</span>
                   </div>
                   <div className="text-xs mt-1 flex items-center gap-2 flex-wrap">
-                    <span className="text-emerald-700 font-semibold">{item.dnsStatus}</span>
+                    <span className={isInstant ? 'text-emerald-700 font-semibold' : 'text-slate-600 font-medium'}>
+                      {item.dnsStatus}
+                    </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0 justify-between sm:justify-end flex-wrap">
                   <span
                     className={`text-xs font-bold ${
-                      item.isFree ? 'text-emerald-700' : 'text-blue-700'
+                      isInstant ? 'text-emerald-700' : 'text-slate-600'
                     }`}
                   >
-                    {isInstant
-                      ? '$0.00 / Instant Live'
-                      : item.isFree
-                        ? '$0.00 / Free External'
-                        : 'Available at Registrar'}
+                    {isInstant ? '$0.00 / Instant Free' : 'External Domain'}
                   </span>
                   {renderResultActions(item)}
                 </div>
@@ -602,7 +634,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   {loadingMore
                     ? 'Checking more live domains...'
                     : totalExtensions > nextCursor
-                      ? `Load More Available Domains (${(totalExtensions - nextCursor).toLocaleString()} suffixes left)`
+                      ? `Load More Available Domains (${(totalExtensions - nextCursor).toLocaleString()} left)`
                       : 'Load More Available Domains'}
                 </span>
               </button>
@@ -613,4 +645,3 @@ export const SearchView: React.FC<SearchViewProps> = ({
     </div>
   );
 };
-

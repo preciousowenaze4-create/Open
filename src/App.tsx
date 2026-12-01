@@ -94,6 +94,8 @@ function PortalAppContent() {
   const [sessionTokensByDomain, setSessionTokensByDomain] = useState<Record<string, string>>({});
   const [desecToken, setDesecToken] = useState('');
   const [dynv6Token, setDynv6Token] = useState('');
+  const [duckdnsToken, setDuckdnsToken] = useState('');
+  const [cloudflareAccountToken, setCloudflareAccountToken] = useState('');
   const [vercelToken, setVercelToken] = useState('');
   const [hydratedUserId, setHydratedUserId] = useState<string>('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -179,6 +181,8 @@ function PortalAppContent() {
           setSessionTokensByDomain({});
           setDesecToken('');
           setDynv6Token('');
+          setDuckdnsToken('');
+          setCloudflareAccountToken('');
           setVercelToken('');
           setHydratedUserId('');
         } else {
@@ -227,6 +231,10 @@ function PortalAppContent() {
         }
         if (typeof parsed?.desecToken === 'string') setDesecToken(parsed.desecToken);
         if (typeof parsed?.dynv6Token === 'string') setDynv6Token(parsed.dynv6Token);
+        if (typeof parsed?.duckdnsToken === 'string') setDuckdnsToken(parsed.duckdnsToken);
+        if (typeof parsed?.cloudflareAccountToken === 'string') {
+          setCloudflareAccountToken(parsed.cloudflareAccountToken);
+        }
         if (typeof parsed?.vercelToken === 'string') setVercelToken(parsed.vercelToken);
       }
     } catch {
@@ -255,6 +263,8 @@ function PortalAppContent() {
       sessionTokensByDomain,
       desecToken,
       dynv6Token,
+      duckdnsToken,
+      cloudflareAccountToken,
       vercelToken,
     });
     try {
@@ -267,7 +277,15 @@ function PortalAppContent() {
     } catch {
       // ignore quota error
     }
-  }, [hydratedUserId, sessionTokensByDomain, desecToken, dynv6Token, vercelToken]);
+  }, [
+    hydratedUserId,
+    sessionTokensByDomain,
+    desecToken,
+    dynv6Token,
+    duckdnsToken,
+    cloudflareAccountToken,
+    vercelToken,
+  ]);
 
   // Real-time Postgres change listeners scoped to the signed-in user
   useEffect(() => {
@@ -534,6 +552,8 @@ function PortalAppContent() {
         domain: result.domain,
         desecToken: desecToken || undefined,
         dynv6Token: dynv6Token || undefined,
+        duckdnsToken: duckdnsToken || undefined,
+        cloudflareToken: cloudflareAccountToken || undefined,
       });
 
       if (!prov?.provisionedLive) {
@@ -545,6 +565,7 @@ function PortalAppContent() {
 
       const liveNameservers: string[] = Array.isArray(prov.nameservers) ? prov.nameservers : [];
       const resolvedProvider = prov.provider || result.providerLabel;
+      const cfRootZone = prov.cloudflareZoneName || prov.rootDomain || null;
 
       const { data: domainRow, error: domErr } = await supabase
         .from('domains')
@@ -556,6 +577,8 @@ function PortalAppContent() {
           tld: result.tld,
           provider_label: resolvedProvider,
           status: 'active',
+          cloudflare_zone_name: cfRootZone,
+          cloudflare_nameservers: cfRootZone ? liveNameservers : [],
           nameserver_mode: 'default',
           nameservers: liveNameservers,
           cloudflare_account_label: resolvedProvider,
@@ -764,8 +787,10 @@ function PortalAppContent() {
             onSitePublished={handleSitePublished}
             onSiteDeleted={handleSiteDeleted}
             sessionTokensByDomain={sessionTokensByDomain}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             dynv6Token={dynv6Token}
+            duckdnsToken={duckdnsToken}
             vercelToken={vercelToken}
             onSaveVercelToken={setVercelToken}
           />
@@ -786,6 +811,8 @@ function PortalAppContent() {
             onDomainDeleted={handleDomainDeleted}
             desecToken={desecToken}
             dynv6Token={dynv6Token}
+            duckdnsToken={duckdnsToken}
+            cloudflareAccountToken={cloudflareAccountToken}
           />
         )}
 
@@ -802,10 +829,12 @@ function PortalAppContent() {
             onBuildSite={handleBuildSiteQuick}
             onDomainUpdated={handleDomainUpdated}
             sessionToken={activeDomainObj ? sessionTokensByDomain[activeDomainObj.id] : undefined}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             onSaveDesecToken={setDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={setDynv6Token}
+            duckdnsToken={duckdnsToken}
             vercelToken={vercelToken}
             onSaveVercelToken={setVercelToken}
           />
@@ -823,10 +852,12 @@ function PortalAppContent() {
             onNavigate={handleSelectSection}
             onDomainUpdated={handleDomainUpdated}
             sessionToken={activeDomainObj ? sessionTokensByDomain[activeDomainObj.id] : undefined}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             onSaveDesecToken={setDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={setDynv6Token}
+            duckdnsToken={duckdnsToken}
           />
         )}
 
@@ -900,6 +931,8 @@ function PortalAppContent() {
             onSaveDesecToken={setDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={setDynv6Token}
+            duckdnsToken={duckdnsToken}
+            cloudflareToken={cloudflareAccountToken}
           />
         )}
 
@@ -914,10 +947,12 @@ function PortalAppContent() {
             onSelectDomainAction={handleSelectDomainAction}
             onNavigate={handleSelectSection}
             sessionTokensByDomain={sessionTokensByDomain}
+            cloudflareAccountToken={cloudflareAccountToken}
             desecToken={desecToken}
             onSaveDesecToken={setDesecToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={setDynv6Token}
+            duckdnsToken={duckdnsToken}
           />
         )}
 
@@ -975,14 +1010,20 @@ function PortalAppContent() {
             onNavigate={handleSelectSection}
             vercelToken={vercelToken}
             onSaveVercelToken={setVercelToken}
+            cloudflareAccountToken={cloudflareAccountToken}
+            onSaveCloudflareAccountToken={setCloudflareAccountToken}
             dynv6Token={dynv6Token}
             onSaveDynv6Token={setDynv6Token}
+            duckdnsToken={duckdnsToken}
+            onSaveDuckdnsToken={setDuckdnsToken}
             desecToken={desecToken}
             onSaveDesecToken={setDesecToken}
             onClearAllPersonalTokens={() => {
               setSessionTokensByDomain({});
               setVercelToken('');
+              setCloudflareAccountToken('');
               setDynv6Token('');
+              setDuckdnsToken('');
               setDesecToken('');
               const uid = hydratedUserId || supabaseUser?.id || '';
               if (uid) {
@@ -1004,8 +1045,10 @@ function PortalAppContent() {
           initialDomain={cloudflareModalDomain}
           initialCustomDomain={cloudflareModalPrefill}
           sessionTokensByDomain={sessionTokensByDomain}
+          cloudflareAccountToken={cloudflareAccountToken}
           desecToken={desecToken}
           dynv6Token={dynv6Token}
+          duckdnsToken={duckdnsToken}
           onSaveSessionToken={handleSaveSessionToken}
           onOpenNameservers={(d) => handleSelectDomainAction(d, 'manage_nameservers')}
           onDomainUpdated={handleDomainUpdated}

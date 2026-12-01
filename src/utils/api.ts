@@ -39,37 +39,13 @@ const CURATED_FREE_OPEN_DOMAINS: { tld: string; providerLabel: string }[] = [
   { tld: '.v6.army', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
   { tld: '.dns.navy', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
   { tld: '.v6.navy', providerLabel: 'Dynv6 Live Global DNS ($0 · Instant Live)' },
+  { tld: '.duckdns.org', providerLabel: 'DuckDNS Live Global DNS ($0 · Instant Live)' },
   { tld: '.dedyn.io', providerLabel: 'deSEC Live Global DNS ($0 · Instant Live)' },
-  { tld: '.qzz.io', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
-  { tld: '.dpdns.org', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
-  { tld: '.us.kg', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
-  { tld: '.xx.kg', providerLabel: 'DigitalPlat Subdomain (Free · Cloudflare OK)' },
-  { tld: '.myaddr.io', providerLabel: 'Open Subdomain Registry ($0)' },
-  { tld: '.eu.org', providerLabel: 'EU.org Free Domain Registry ($0)' },
-  { tld: '.pp.ua', providerLabel: 'PP.UA Free Domain Registry ($0)' },
-  { tld: '.is-a.dev', providerLabel: 'is-a.dev Developer Registry ($0)' },
-  { tld: '.js.org', providerLabel: 'JS.org Open Registry ($0)' },
-  { tld: '.uk.to', providerLabel: 'FreeDNS Open Registry ($0)' },
-  { tld: '.us.to', providerLabel: 'FreeDNS Open Registry ($0)' },
-  { tld: '.fr.to', providerLabel: 'FreeDNS Open Registry ($0)' },
-  { tld: '.uk.ms', providerLabel: 'Open Subdomain Registry ($0)' },
-  { tld: '.de.cool', providerLabel: 'Open Subdomain Registry ($0)' },
-  { tld: '.ch.tc', providerLabel: 'Open Subdomain Registry ($0)' },
-  { tld: '.cloudns.ph', providerLabel: 'ClouDNS Free Subdomain ($0)' },
-  { tld: '.cloudns.nz', providerLabel: 'ClouDNS Free Subdomain ($0)' },
-  { tld: '.serv00.net', providerLabel: 'Serv00 Free Web Registry ($0)' },
-  { tld: '.pages.dev', providerLabel: 'Cloudflare Pages Host ($0)' },
-  { tld: '.workers.dev', providerLabel: 'Cloudflare Workers Host ($0)' },
-  { tld: '.github.io', providerLabel: 'GitHub Pages Host ($0)' },
-  { tld: '.vercel.app', providerLabel: 'Vercel Edge Host ($0)' },
-  { tld: '.netlify.app', providerLabel: 'Netlify Edge Host ($0)' },
-  { tld: '.onrender.com', providerLabel: 'Render App Host ($0)' },
-  { tld: '.fly.dev', providerLabel: 'Fly.io Edge Host ($0)' },
-  { tld: '.up.railway.app', providerLabel: 'Railway App Host ($0)' },
 ];
 
 export const DESEC_TLDS = ['.dedyn.io'];
 export const DYNV6_TLDS = ['.dynv6.net', '.v6.rocks', '.dns.army', '.v6.army', '.dns.navy', '.v6.navy'];
+export const DUCKDNS_TLDS = ['.duckdns.org'];
 
 export function isDesecDomainClient(domain: string): boolean {
   const clean = domain.toLowerCase().trim();
@@ -79,6 +55,11 @@ export function isDesecDomainClient(domain: string): boolean {
 export function isDynv6DomainClient(domain: string): boolean {
   const clean = domain.toLowerCase().trim();
   return DYNV6_TLDS.some((t) => clean === t || clean.endsWith(t));
+}
+
+export function isDuckdnsDomainClient(domain: string): boolean {
+  const clean = domain.toLowerCase().trim();
+  return DUCKDNS_TLDS.some((t) => clean === t || clean.endsWith(t));
 }
 
 const PRIORITY_GLOBAL_TLDS: string[] = [
@@ -137,17 +118,6 @@ function parseBrowserPublicSuffixText(text: string): BrowserSuffixCatalog {
     }
   }
 
-  for (const priv of privateSet) {
-    if (!seenFree.has(priv)) {
-      seenFree.add(priv);
-      freeTargets.push({
-        tld: priv,
-        isFree: true,
-        providerLabel: 'Open Public Suffix Registry ($0)',
-      });
-    }
-  }
-
   const prioritySet = new Set(PRIORITY_GLOBAL_TLDS);
   const icannList = [
     ...PRIORITY_GLOBAL_TLDS.filter((t) => icannSet.has(t)),
@@ -157,22 +127,32 @@ function parseBrowserPublicSuffixText(text: string): BrowserSuffixCatalog {
   const seenAll = new Set<string>();
   const allTargets: { tld: string; isFree: boolean; providerLabel: string }[] = [];
 
-  for (const tld of icannList) {
-    if (!seenAll.has(tld)) {
-      seenAll.add(tld);
-      const freeMatch = CURATED_FREE_OPEN_DOMAINS.find((c) => c.tld === tld);
-      allTargets.push({
-        tld,
-        isFree: Boolean(freeMatch),
-        providerLabel: freeMatch ? freeMatch.providerLabel : 'IANA / ICANN Official Extension',
-      });
-    }
-  }
-
   for (const item of freeTargets) {
     if (!seenAll.has(item.tld)) {
       seenAll.add(item.tld);
       allTargets.push(item);
+    }
+  }
+
+  for (const tld of icannList) {
+    if (!seenAll.has(tld)) {
+      seenAll.add(tld);
+      allTargets.push({
+        tld,
+        isFree: false,
+        providerLabel: 'Existing Domain Lookup',
+      });
+    }
+  }
+
+  for (const priv of privateSet) {
+    if (!seenAll.has(priv)) {
+      seenAll.add(priv);
+      allTargets.push({
+        tld: priv,
+        isFree: false,
+        providerLabel: 'Existing Domain Lookup',
+      });
     }
   }
 
@@ -238,7 +218,7 @@ async function isParentSuffixAliveBrowser(
   authority?: { name?: string; type?: number }[],
   signal?: AbortSignal
 ): Promise<boolean> {
-  if (isDynv6DomainClient(tld) || isDesecDomainClient(tld)) return true;
+  if (isDynv6DomainClient(tld) || isDuckdnsDomainClient(tld) || isDesecDomainClient(tld)) return true;
 
   const suffixHost = tld.replace(/^\./, '').toLowerCase().trim();
   if (!suffixHost) return false;
@@ -313,12 +293,10 @@ async function checkDomainViaGoogleDoH(
   let lookupSource = 'Google Public DNS (Live)';
   const isDesec = isDesecDomainClient(domain);
   const isDynv6 = isDynv6DomainClient(domain);
+  const isDuckdns = isDuckdnsDomainClient(domain);
   const registrationType: 'live_api' | 'external_free' | 'icann_registrar' =
-    isDesec || isDynv6
-      ? 'live_api'
-      : isFree
-        ? 'external_free'
-        : 'icann_registrar';
+    isDesec || isDynv6 || isDuckdns ? 'live_api' : 'icann_registrar';
+  const effectiveIsFree = registrationType === 'live_api' ? true : isFree;
 
   try {
     const nsRes = await fetch(
@@ -340,19 +318,19 @@ async function checkDomainViaGoogleDoH(
             const rdapState = await isRdapRegisteredBrowser(domain, signal);
             if (rdapState === 'registered') {
               available = false;
-              dnsStatus = 'Registered (RDAP)';
+              dnsStatus = 'Registered · Connect Inside OpenHost if Owned';
               lookupSource = 'RDAP Registry (Live)';
             } else {
               available = true;
-              dnsStatus = 'Available at Registrar · Ready to Connect';
+              dnsStatus = 'External Domain · Connect Inside OpenHost if You Own It';
             }
           } else {
             available = true;
             dnsStatus = isDesec
-              ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
-              : isDynv6
-                ? `Available · Free on Dynv6 (${tld} · No ID)`
-                : 'Available · Free Public Registry';
+              ? 'Available · Free 1-Click Live DNS (.dedyn.io)'
+              : isDuckdns
+                ? 'Available · Free 1-Click Live DNS (.duckdns.org)'
+                : `Available · Free 1-Click Live DNS (${tld})`;
           }
         } else {
           available = false;
@@ -394,19 +372,19 @@ async function checkDomainViaGoogleDoH(
                 const rdapState = await isRdapRegisteredBrowser(domain, signal);
                 if (rdapState === 'registered') {
                   available = false;
-                  dnsStatus = 'Registered (RDAP)';
+                  dnsStatus = 'Registered · Connect Inside OpenHost if Owned';
                   lookupSource = 'RDAP Registry (Live)';
                 } else {
                   available = true;
-                  dnsStatus = 'Available at Registrar · Ready to Connect';
+                  dnsStatus = 'External Domain · Connect Inside OpenHost if You Own It';
                 }
               } else {
                 available = true;
                 dnsStatus = isDesec
-                  ? 'Available · Free Live DNS via deSEC (.dedyn.io)'
-                  : isDynv6
-                    ? `Available · Free on Dynv6 (${tld} · No ID)`
-                    : 'Available · Free Public Registry';
+                  ? 'Available · Free 1-Click Live DNS (.dedyn.io)'
+                  : isDuckdns
+                    ? 'Available · Free 1-Click Live DNS (.duckdns.org)'
+                    : `Available · Free 1-Click Live DNS (${tld})`;
               }
             } else {
               available = false;
@@ -430,7 +408,7 @@ async function checkDomainViaGoogleDoH(
     name: domain.slice(0, domain.length - tld.length),
     tld,
     available,
-    isFree,
+    isFree: effectiveIsFree,
     registrationType,
     providerLabel,
     dnsStatus,
@@ -440,9 +418,14 @@ async function checkDomainViaGoogleDoH(
   };
 }
 
-export async function getDomainCapabilitiesRealTime(): Promise<{
+export async function getDomainCapabilitiesRealTime(tokens?: {
+  cloudflareToken?: string;
+}): Promise<{
   desecConfigured: boolean;
   dynv6Configured: boolean;
+  dynv6PoolSize: number;
+  duckdnsConfigured: boolean;
+  cloudflareSharedDomains: string[];
   desecSignupOpen: boolean;
   geminiConfigured: boolean;
   publicDnsActive: boolean;
@@ -450,32 +433,44 @@ export async function getDomainCapabilitiesRealTime(): Promise<{
   apiReachable: boolean;
 }> {
   try {
+    const headers: Record<string, string> = {
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+    };
+    if (tokens?.cloudflareToken?.trim()) {
+      headers['X-Cloudflare-Token'] = tokens.cloudflareToken.trim();
+    }
     const data = await fetchJson(`/api/domains/capabilities?_t=${Date.now()}`, {
       cache: 'no-store',
-      headers: {
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        Pragma: 'no-cache',
-      },
+      headers,
     });
     return {
       desecConfigured: Boolean(data?.desecConfigured),
       dynv6Configured: Boolean(data?.dynv6Configured),
+      dynv6PoolSize: typeof data?.dynv6PoolSize === 'number' ? data.dynv6PoolSize : 0,
+      duckdnsConfigured: Boolean(data?.duckdnsConfigured),
+      cloudflareSharedDomains: Array.isArray(data?.cloudflareSharedDomains)
+        ? data.cloudflareSharedDomains
+        : [],
       desecSignupOpen: Boolean(data?.desecSignupOpen),
       geminiConfigured: Boolean(data?.geminiConfigured),
       publicDnsActive: data?.publicDnsActive !== false,
       perUserApis: Array.isArray(data?.perUserApis)
         ? data.perUserApis
-        : ['vercel', 'cloudflare', 'dynv6_personal', 'desec_personal'],
+        : ['vercel', 'cloudflare', 'dynv6_personal', 'duckdns_personal', 'desec_personal'],
       apiReachable: true,
     };
   } catch {
     return {
       desecConfigured: false,
       dynv6Configured: false,
+      dynv6PoolSize: 0,
+      duckdnsConfigured: false,
+      cloudflareSharedDomains: [],
       desecSignupOpen: false,
       geminiConfigured: false,
       publicDnsActive: true,
-      perUserApis: ['vercel', 'cloudflare', 'dynv6_personal', 'desec_personal'],
+      perUserApis: ['vercel', 'cloudflare', 'dynv6_personal', 'duckdns_personal', 'desec_personal'],
       apiReachable: false,
     };
   }
@@ -503,14 +498,50 @@ export async function verifyDynv6TokenRealTime(dynv6Token: string): Promise<{
   });
 }
 
+export async function verifyDuckdnsTokenRealTime(
+  duckdnsToken: string,
+  testDomain?: string
+): Promise<{
+  verified: boolean;
+}> {
+  return await fetchJson('/api/domains/verify-duckdns', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ duckdnsToken, testDomain: testDomain || undefined }),
+  });
+}
+
+export async function verifyCloudflareTokenRealTime(apiToken: string): Promise<{
+  verified: boolean;
+  accountLabel?: string;
+  zones: {
+    id: string;
+    name: string;
+    status: string;
+    nameservers: string[];
+    planName?: string;
+    accountName?: string;
+  }[];
+}> {
+  return await fetchJson('/api/cloudflare/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiToken }),
+  });
+}
+
 export async function provisionLiveDomainRealTime(payload: {
   domain: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
+  cloudflareToken?: string;
 }): Promise<{
   provisionedLive: boolean;
   provider?: string;
   nameservers?: string[];
+  rootDomain?: string;
+  cloudflareZoneName?: string;
   needsApiKey?: string;
   message?: string;
 }> {
@@ -582,6 +613,63 @@ export async function deleteDynv6DnsRecordRealTime(payload: {
   });
 }
 
+export async function syncDuckdnsDnsRecordRealTime(payload: {
+  domain: string;
+  type: string;
+  host: string;
+  value: string;
+  duckdnsToken?: string;
+}) {
+  return await fetchJson('/api/duckdns/dns/upsert', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteDuckdnsDnsRecordRealTime(payload: {
+  domain: string;
+  type: string;
+  duckdnsToken?: string;
+}) {
+  return await fetchJson('/api/duckdns/dns/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function syncCloudflareSubdomainDnsRealTime(payload: {
+  domain: string;
+  type: string;
+  host: string;
+  value: string;
+  previousValue?: string;
+  priority?: number;
+  proxied?: boolean;
+  cloudflareToken?: string;
+}) {
+  return await fetchJson('/api/cloudflare/subdomain-dns/upsert', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteCloudflareSubdomainDnsRealTime(payload: {
+  domain: string;
+  type: string;
+  host: string;
+  value?: string;
+  cloudflareToken?: string;
+}) {
+  return await fetchJson('/api/cloudflare/subdomain-dns/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function getTldStatsRealTime(): Promise<{
   freeCount: number;
   ianaTotalCount: number;
@@ -615,57 +703,61 @@ export interface TldCatalogResponse {
   totalCount: number;
   desecSignupOpen?: boolean;
   dynv6Configured?: boolean;
+  duckdnsConfigured?: boolean;
+  cloudflareSharedDomains?: string[];
   instant: TldCatalogItem[];
   openFree: TldCatalogItem[];
   globalIcann: TldCatalogItem[];
 }
 
-export async function getTldCatalogRealTime(): Promise<TldCatalogResponse> {
+export async function getTldCatalogRealTime(tokens?: {
+  cloudflareToken?: string;
+  duckdnsToken?: string;
+  desecToken?: string;
+}): Promise<TldCatalogResponse> {
   try {
+    const headers: Record<string, string> = {};
+    if (tokens?.cloudflareToken?.trim()) headers['X-Cloudflare-Token'] = tokens.cloudflareToken.trim();
+    if (tokens?.duckdnsToken?.trim()) headers['X-Duckdns-Token'] = tokens.duckdnsToken.trim();
+    if (tokens?.desecToken?.trim()) headers['X-Desec-Token'] = tokens.desecToken.trim();
+
     const data = await fetchJson<TldCatalogResponse>('/api/domains/tlds/catalog', {
       cache: 'no-store',
+      headers,
     });
-    if (data && Array.isArray(data.instant) && Array.isArray(data.globalIcann)) {
-      return data;
+    if (data && Array.isArray(data.instant)) {
+      return {
+        ...data,
+        openFree: [],
+        globalIcann: [],
+      };
     }
   } catch {
-    // Fallback to live Mozilla Public Suffix catalog
+    // Fallback to browser live suffix list
   }
 
   const catalog = await loadBrowserPublicSuffixCatalog();
+  const hasDuck = Boolean(tokens?.duckdnsToken?.trim());
+  const hasDesec = Boolean(tokens?.desecToken?.trim());
   const instant: TldCatalogItem[] = catalog.freeTargets
-    .filter((t) => isDynv6DomainClient(t.tld))
+    .filter(
+      (t) =>
+        isDynv6DomainClient(t.tld) ||
+        (hasDuck && isDuckdnsDomainClient(t.tld)) ||
+        (hasDesec && isDesecDomainClient(t.tld))
+    )
     .map((t) => ({ ...t, group: 'instant' }));
-  const openFree: TldCatalogItem[] = catalog.freeTargets
-    .filter((t) => !isDynv6DomainClient(t.tld) && !isDesecDomainClient(t.tld))
-    .slice(0, 60)
-    .map((t) => ({ ...t, group: 'open_free' }));
-  const globalIcann: TldCatalogItem[] = catalog.icannTlds.slice(0, 120).map((tld) => {
-    const freeMatch = catalog.freeTargets.find((f) => f.tld === tld);
-    return {
-      tld,
-      isFree: Boolean(freeMatch),
-      providerLabel: freeMatch ? freeMatch.providerLabel : 'IANA / ICANN Official Extension',
-      group: 'global',
-    };
-  });
 
   return {
-    source: 'Mozilla Public Suffix List (Live)',
-    totalCount: catalog.allTargets.length,
+    source: 'OpenHost Live In-App Domain Registries',
+    totalCount: instant.length,
     desecSignupOpen: false,
+    cloudflareSharedDomains: [],
     instant,
-    openFree,
-    globalIcann,
+    openFree: [],
+    globalIcann: [],
   };
 }
-
-const OPEN_REGISTRIES_BROWSER_SET = new Set([
-  '.qzz.io', '.dpdns.org', '.us.kg', '.xx.kg', '.myaddr.io', '.eu.org', '.pp.ua',
-  '.is-a.dev', '.js.org', '.uk.to', '.us.to', '.fr.to', '.uk.ms', '.de.cool', '.ch.tc',
-  '.cloudns.ph', '.cloudns.nz', '.serv00.net', '.pages.dev', '.workers.dev', '.github.io',
-  '.vercel.app', '.netlify.app', '.onrender.com', '.fly.dev', '.up.railway.app',
-]);
 
 export async function searchDomainsRealTime(params: {
   query: string;
@@ -676,6 +768,10 @@ export async function searchDomainsRealTime(params: {
   limit: number;
   tldFilter?: string;
   signal?: AbortSignal;
+  dynv6Token?: string;
+  duckdnsToken?: string;
+  desecToken?: string;
+  cloudflareToken?: string;
 }): Promise<{
   query: string;
   mode: 'free' | 'all';
@@ -700,13 +796,19 @@ export async function searchDomainsRealTime(params: {
   if (params.domainType) qs.set('domainType', params.domainType);
   if (cleanFilter) qs.set('tldFilter', cleanFilter);
 
+  const reqHeaders: Record<string, string> = {};
+  if (params.dynv6Token?.trim()) reqHeaders['X-Dynv6-Token'] = params.dynv6Token.trim();
+  if (params.duckdnsToken?.trim()) reqHeaders['X-Duckdns-Token'] = params.duckdnsToken.trim();
+  if (params.desecToken?.trim()) reqHeaders['X-Desec-Token'] = params.desecToken.trim();
+  if (params.cloudflareToken?.trim()) reqHeaders['X-Cloudflare-Token'] = params.cloudflareToken.trim();
+
   try {
     const data = await fetchJson(`/api/domains/search?${qs.toString()}`, {
       signal: params.signal,
       cache: 'no-store',
+      headers: reqHeaders,
     });
-    const effectiveMode =
-      data.mode === 'all' || hasFilterOrAll || params.domainType === 'tech_dev' ? 'all' : 'free';
+    const effectiveMode = data.mode === 'all' || hasFilterOrAll ? 'all' : 'free';
     return {
       ...data,
       cursor: typeof data.cursor === 'number' ? data.cursor : startCursor,
@@ -741,25 +843,36 @@ export async function searchDomainsRealTime(params: {
         : `.${filterLow}`
       : '';
     const targetExt = explicitExt || normalizedExt;
-    const includeAllMode =
-      params.mode === 'all' || Boolean(targetExt) || params.domainType === 'tech_dev';
+    const includeAllMode = params.mode === 'all' || Boolean(targetExt);
+
+    const hasDuck = Boolean(params.duckdnsToken?.trim());
+    const hasDesec = Boolean(params.desecToken?.trim());
+
+    const livePool = catalog.freeTargets.filter(
+      (t) =>
+        isDynv6DomainClient(t.tld) ||
+        (hasDuck && isDuckdnsDomainClient(t.tld)) ||
+        (hasDesec && isDesecDomainClient(t.tld))
+    );
 
     let targets = targetExt
-      ? [...catalog.freeTargets, ...catalog.allTargets.filter((t) => !t.isFree)]
-      : params.domainType === 'tech_dev'
-        ? catalog.freeTargets.filter((t) => OPEN_REGISTRIES_BROWSER_SET.has(t.tld))
-        : catalog.freeTargets.filter((t) => isDynv6DomainClient(t.tld));
+      ? [...livePool, ...catalog.allTargets.filter((t) => !t.isFree)]
+      : livePool;
 
-    if (params.domainType === 'instant_live' || params.domainType === 'dynv6_core') {
+    if (params.domainType === 'instant_live') {
+      targets = livePool;
+    } else if (params.domainType === 'dynv6_core') {
       targets = targets.filter((t) => isDynv6DomainClient(t.tld));
     } else if (params.domainType === 'army_zones') {
       targets = targets.filter((t) => t.tld === '.dns.army' || t.tld === '.v6.army');
     } else if (params.domainType === 'navy_zones') {
       targets = targets.filter((t) => t.tld === '.dns.navy' || t.tld === '.v6.navy');
+    } else if (params.domainType === 'duckdns_live') {
+      targets = hasDuck ? targets.filter((t) => isDuckdnsDomainClient(t.tld)) : [];
     } else if (params.domainType === 'desec_live') {
+      targets = hasDesec ? targets.filter((t) => isDesecDomainClient(t.tld)) : [];
+    } else if (params.domainType === 'cloudflare_sub') {
       targets = [];
-    } else if (params.domainType === 'tech_dev') {
-      targets = targets.filter((t) => OPEN_REGISTRIES_BROWSER_SET.has(t.tld));
     }
 
     if (targetExt) {
@@ -771,18 +884,17 @@ export async function searchDomainsRealTime(params: {
           !t.tld.endsWith(targetExt) &&
           (t.tld.includes(filterLow) || t.providerLabel.toLowerCase().includes(filterLow))
       );
-      targets = [...exactMatches, ...endsWithMatches, ...partialMatches].filter(
-        (t) => !isDesecDomainClient(t.tld)
-      );
+      targets = [...exactMatches, ...endsWithMatches, ...partialMatches];
       if (
         exactMatches.length === 0 &&
         !isDesecDomainClient(targetExt) &&
+        !isDuckdnsDomainClient(targetExt) &&
         /^\.[a-z0-9-]+(\.[a-z0-9-]+){0,2}$/.test(targetExt)
       ) {
         targets.unshift({
           tld: targetExt,
           isFree: false,
-          providerLabel: 'IANA / Public DNS Extension',
+          providerLabel: 'Existing Domain Lookup',
         });
       }
     }
@@ -905,6 +1017,7 @@ export async function autoFetchDnsRecordsRealTime(payload: {
   zoneId?: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
 }): Promise<import('../types').AutoFetchDnsResult> {
   const clean = cleanDomainHost(payload.domain);
   try {
@@ -949,11 +1062,13 @@ export async function autoFetchDnsRecordsRealTime(payload: {
         ? 'Vercel DNS'
         : firstNs.includes('dynv6') || isDynv6DomainClient(clean)
           ? 'Dynv6 DNS'
-          : firstNs.includes('desec') || isDesecDomainClient(clean)
-            ? 'deSEC DNS'
-            : firstNs
-              ? `Custom DNS (${firstNs})`
-              : err?.message || 'External DNS Provider';
+          : firstNs.includes('duckdns') || isDuckdnsDomainClient(clean)
+            ? 'DuckDNS'
+            : firstNs.includes('desec') || isDesecDomainClient(clean)
+              ? 'deSEC DNS'
+              : firstNs
+                ? `Custom DNS (${firstNs})`
+                : err?.message || 'External DNS Provider';
 
     return {
       domain: clean,
@@ -1257,6 +1372,8 @@ export async function deprovisionLiveDomainRealTime(payload: {
   domain: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
+  cloudflareToken?: string;
 }): Promise<{ deprovisioned: boolean; provider?: string; message?: string }> {
   return await fetchJson('/api/domains/deprovision', {
     method: 'POST',
@@ -1299,6 +1416,7 @@ export async function connectVercelDomainRealTime(payload: {
   vercelToken?: string;
   desecToken?: string;
   dynv6Token?: string;
+  duckdnsToken?: string;
   cloudflareToken?: string;
   cloudflareZoneId?: string;
 }): Promise<VercelConnectResult> {
@@ -1579,9 +1697,7 @@ export async function updateDomainVercelSafe(
 
 export interface ExtensionRegistrationGuide {
   registryName: string;
-  portalUrl: string;
-  portalLabel: string;
-  kind: 'instant' | 'free_registry' | 'icann_registrar';
+  kind: 'instant' | 'connected_external';
   summary: string;
   steps: string[];
 }
@@ -1596,10 +1712,8 @@ export function getExtensionRegistrationGuide(
   if (isDynv6DomainClient(cleanDom)) {
     return {
       registryName: 'Dynv6 Global DNS Registry',
-      portalUrl: 'https://dynv6.com/zones',
-      portalLabel: 'Open Dynv6 Zones',
       kind: 'instant',
-      summary: `${cleanDom} is provisioned directly via Dynv6 API (${cleanTld}) with instant global DNS.`,
+      summary: `${cleanDom} is provisioned directly via Dynv6 API (${cleanTld}) inside OpenHost with instant global DNS.`,
       steps: [
         'Use DNS Records below or Connect to Vercel to publish live A/CNAME/TXT records immediately.',
         'Delegated automatically on ns1.dynv6.com and ns2.dynv6.com.',
@@ -1607,13 +1721,23 @@ export function getExtensionRegistrationGuide(
     };
   }
 
+  if (isDuckdnsDomainClient(cleanDom)) {
+    return {
+      registryName: 'DuckDNS Global DNS Registry',
+      kind: 'instant',
+      summary: `${cleanDom} is provisioned directly via DuckDNS API (.duckdns.org) inside OpenHost with instant global DNS.`,
+      steps: [
+        'Use DNS Records below to set your A (IPv4), AAAA (IPv6), or TXT verification records.',
+        'Delegated automatically on ns1.duckdns.org, ns2.duckdns.org, and ns3.duckdns.org.',
+      ],
+    };
+  }
+
   if (isDesecDomainClient(cleanDom)) {
     return {
       registryName: 'deSEC Global DNS Registry',
-      portalUrl: 'https://desec.io/domains',
-      portalLabel: 'Open deSEC Portal',
       kind: 'instant',
-      summary: `${cleanDom} is provisioned directly via deSEC API (.dedyn.io) with instant global DNSSEC.`,
+      summary: `${cleanDom} is provisioned directly via deSEC API (.dedyn.io) inside OpenHost with instant global DNSSEC.`,
       steps: [
         'Use DNS Records below or Connect to Vercel to publish live A/CNAME/TXT records immediately.',
         'Delegated automatically on ns1.desec.io and ns2.desec.org.',
@@ -1621,123 +1745,13 @@ export function getExtensionRegistrationGuide(
     };
   }
 
-  if (['.qzz.io', '.dpdns.org', '.us.kg', '.xx.kg'].includes(cleanTld)) {
-    return {
-      registryName: 'DigitalPlat Domain Registry',
-      portalUrl: 'https://dash.domain.digitalplat.org/',
-      portalLabel: 'Register at DigitalPlat',
-      kind: 'free_registry',
-      summary: `${cleanTld} is a free DigitalPlat public suffix that supports Cloudflare & Vercel custom nameservers.`,
-      steps: [
-        `Open DigitalPlat and claim "${cleanDom}" for free.`,
-        'Set your Cloudflare or Vercel nameservers in the DigitalPlat dashboard (or connect Cloudflare first to get your 2 nameservers).',
-        'Come back here and click "Auto-Fetch Live NS" to confirm propagation.',
-      ],
-    };
-  }
-
-  if (cleanTld === '.eu.org') {
-    return {
-      registryName: 'EU.org Free Domain Registry',
-      portalUrl: 'https://nic.eu.org/arf/',
-      portalLabel: 'Open EU.org NIC',
-      kind: 'free_registry',
-      summary: `${cleanTld} delegates free domains using your authoritative nameservers.`,
-      steps: [
-        `Prepare your DNS zone first (Cloudflare, Hurricane Electric, or Vercel DNS) for "${cleanDom}".`,
-        'Submit your nameservers on nic.eu.org/arf/ and paste them below.',
-        'Click "Auto-Fetch Live NS" once EU.org approves delegation.',
-      ],
-    };
-  }
-
-  if (cleanTld === '.is-a.dev') {
-    return {
-      registryName: 'is-a.dev GitHub Registry',
-      portalUrl: 'https://is-a.dev/',
-      portalLabel: 'Open is-a.dev Registry',
-      kind: 'free_registry',
-      summary: '.is-a.dev assigns free developer subdomains via a JSON pull request.',
-      steps: [
-        `Fork the is-a.dev repository and add "${cleanDom.replace(/\.is-a\.dev$/, '')}.json" with your A/CNAME/NS records.`,
-        'Once merged, click "Auto-Fetch Live NS" or inspect propagation in Manage DNS.',
-      ],
-    };
-  }
-
-  if (cleanTld === '.pp.ua') {
-    return {
-      registryName: 'PP.UA Free Subdomain Registry',
-      portalUrl: 'https://pp.ua/',
-      portalLabel: 'Open PP.UA Registry',
-      kind: 'free_registry',
-      summary: '.pp.ua provides free annual subdomains activated with an ICANN-compliant registrar.',
-      steps: [
-        `Claim "${cleanDom}" via a supported .pp.ua registrar and verify activation.`,
-        'Point nameservers to Cloudflare or your host and click "Auto-Fetch Live NS" below.',
-      ],
-    };
-  }
-
-  if (['.uk.to', '.us.to', '.fr.to', '.uk.ms', '.de.cool', '.ch.tc'].includes(cleanTld)) {
-    return {
-      registryName: 'FreeDNS Open Subdomain Registry',
-      portalUrl: 'https://freedns.afraid.org/subdomain/',
-      portalLabel: 'Open FreeDNS Registry',
-      kind: 'free_registry',
-      summary: `${cleanTld} is a free community DNS suffix managed through FreeDNS.`,
-      steps: [
-        `Claim "${cleanDom}" in FreeDNS and add your A or CNAME target (e.g. 216.198.79.1 or cname.vercel-dns.com).`,
-        'Return here and click "Auto-Fetch Live NS" to sync live status.',
-      ],
-    };
-  }
-
-  if (cleanTld === '.ng' || cleanTld.endsWith('.ng')) {
-    return {
-      registryName: 'NiRA Accredited .ng Registrar',
-      portalUrl: 'https://register.ng/',
-      portalLabel: 'Browse .ng Registrars',
-      kind: 'icann_registrar',
-      summary: `${cleanTld} domains require official registration with a NiRA-accredited .ng registrar before global DNS resolves.`,
-      steps: [
-        `Register "${cleanDom}" through any NiRA-accredited registrar.`,
-        'Set custom nameservers (Cloudflare or Vercel DNS) in your registrar dashboard.',
-        'Paste those nameservers below or click "Auto-Fetch Live NS" once active.',
-      ],
-    };
-  }
-
-  if (cleanTld.endsWith('.pages.dev') || cleanTld.endsWith('.workers.dev') || cleanTld.endsWith('.vercel.app') || cleanTld.endsWith('.github.io') || cleanTld.endsWith('.netlify.app')) {
-    return {
-      registryName: 'Platform Hosting Subdomain',
-      portalUrl: cleanTld.includes('vercel')
-        ? 'https://vercel.com/dashboard'
-        : cleanTld.includes('github')
-          ? 'https://pages.github.com/'
-          : cleanTld.includes('netlify')
-            ? 'https://app.netlify.com/'
-            : 'https://dash.cloudflare.com/',
-      portalLabel: 'Open Platform Dashboard',
-      kind: 'free_registry',
-      summary: `${cleanDom} is hosted directly by the edge platform owning ${cleanTld}.`,
-      steps: [
-        `Deploy or assign "${cleanDom}" inside your platform project settings.`,
-        'Use "Auto-Fetch Live NS" or "Manage DNS" to inspect live A/CNAME propagation.',
-      ],
-    };
-  }
-
   return {
-    registryName: 'Official ICANN Domain Registrar',
-    portalUrl: 'https://www.cloudflare.com/products/registrar/',
-    portalLabel: 'Register at Registrar (Cloudflare / Porkbun / Namecheap)',
-    kind: 'icann_registrar',
-    summary: `${cleanTld} is an official ICANN/IANA top-level domain registered externally at any accredited registrar.`,
+    registryName: 'Connected External / Cloudflare DNS Zone',
+    kind: 'connected_external',
+    summary: `Manage authoritative nameservers and DNS records for ${cleanDom} directly inside OpenHost.`,
     steps: [
-      `Register "${cleanDom}" at Cloudflare Registrar, Porkbun, Namecheap, or your preferred registrar.`,
-      'Point its nameservers to Cloudflare or Vercel DNS in your registrar control panel.',
-      'Paste those nameservers below or click "Auto-Fetch Live NS" to manage records and SSL here.',
+      'Click "Auto-Fetch Live NS" below to import active nameservers automatically.',
+      'Or choose "Use custom nameservers" to paste the nameservers assigned by your Cloudflare or hosting account.',
     ],
   };
 }
